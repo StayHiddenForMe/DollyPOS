@@ -13,6 +13,8 @@ from app.models.settings import StoreSettings
 from app.models.audit_log import AuditLog
 from app.models.whatsapp import WhatsAppLog, WhatsAppStatus, WhatsAppMessageType
 from app.models.lost_demand import LostDemand, LostDemandStatus, LostDemandUrgency, ProcurementNote
+from app.models.inventory_movement import InventoryMovement, MovementType
+from app.models.inventory_snapshot import InventorySnapshot
 
 __all__ = [
     "Base",
@@ -30,5 +32,7 @@ __all__ = [
     "AuditLog",
     "WhatsAppLog", "WhatsAppStatus", "WhatsAppMessageType",
     "LostDemand", "LostDemandStatus", "LostDemandUrgency",
-    "ProcurementNote"
+    "ProcurementNote",
+    "InventoryMovement", "MovementType",
+    "InventorySnapshot"
 ]

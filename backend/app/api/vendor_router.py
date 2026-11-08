@@ -15,6 +15,7 @@ from app.schemas.vendor_schema import VendorCreate, VendorUpdate, VendorOut, Ven
 from app.schemas.purchase_schema import PurchaseCreate, PurchaseOut
 from app.core.audit import log_action
 from app.services.cloud_sync_service import trigger_instant_cloud_sync
+from app.services.inventory_ledger_service import inventory_ledger_service
 
 router = APIRouter(prefix="/vendors", tags=["Vendor & Purchase Management"])
 
@@ -182,17 +183,33 @@ def create_purchase_inward(
     db.add(purchase)
     db.flush()
 
-    for item in purchase_in.items:
+    # Allocate shipping charges across items proportionally by value
+    item_dicts = [{"quantity": itm.quantity, "cost_price": itm.cost_price} for itm in purchase_in.items]
+    allocations = inventory_ledger_service.allocate_shipping_charges(item_dicts, purchase_in.shipping_charges)
+
+    for idx, item in enumerate(purchase_in.items):
         prod = db.query(Product).filter(Product.id == item.product_id).first()
         if prod:
-            # Update product stock & financials
-            prod.stock_quantity += item.quantity
-            prod.purchase_price = item.cost_price
+            alloc = allocations[idx] if idx < len(allocations) else {"allocated_freight_per_unit": 0.0, "landed_cost_per_unit": item.cost_price}
+            alloc_freight = float(alloc["allocated_freight_per_unit"])
+            landed_cost = float(alloc["landed_cost_per_unit"])
+
+            # Update product stock & Moving AVCO and write to inventory_movements
+            inventory_ledger_service.record_purchase_inward(
+                db=db,
+                product=prod,
+                quantity=item.quantity,
+                unit_cost_price=item.cost_price,
+                allocated_freight=alloc_freight,
+                purchase_id=purchase.id,
+                purchase_number=po_number,
+                user_id=current_user.id
+            )
+
             if item.selling_price > 0:
                 prod.selling_price = item.selling_price
-                if item.cost_price > 0:
-                    prod.margin_percent = round(((item.selling_price - item.cost_price) / item.cost_price) * 100, 2)
-            prod.last_purchased_at = datetime.utcnow()
+                if landed_cost > 0:
+                    prod.margin_percent = round(((item.selling_price - landed_cost) / landed_cost) * 100, 2)
 
             po_item = PurchaseItem(
                 purchase_id=purchase.id,
@@ -201,9 +218,11 @@ def create_purchase_inward(
                 barcode=prod.barcode,
                 quantity=item.quantity,
                 cost_price=item.cost_price,
+                allocated_freight=alloc_freight,
+                landed_cost=landed_cost,
                 selling_price=item.selling_price or prod.selling_price,
                 gst_percent=item.gst_percent,
-                total_cost=item.cost_price * item.quantity
+                total_cost=round(landed_cost * item.quantity, 2)
             )
             db.add(po_item)
 

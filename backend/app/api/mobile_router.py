@@ -87,7 +87,7 @@ def get_mobile_network_info(db: Session = Depends(get_db)):
     db.expire_all()
     st = db.query(StoreSettings).first()
     local_ip = get_laptop_local_ip()
-    port = 8000
+    port = int(os.environ.get("PORT", 8001))
     ist_now = get_ist_now()
 
     return {

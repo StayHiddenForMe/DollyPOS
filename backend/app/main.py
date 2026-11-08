@@ -79,6 +79,7 @@ def seed_initial_data():
             "ALTER TABLE products ADD COLUMN IF NOT EXISTS vendor_code VARCHAR(50)",
             "ALTER TABLE products ADD COLUMN IF NOT EXISTS season VARCHAR(50)",
             "ALTER TABLE products ADD COLUMN IF NOT EXISTS damaged_quantity INTEGER DEFAULT 0",
+            "ALTER TABLE products ADD COLUMN IF NOT EXISTS transportation_cost FLOAT DEFAULT 0.0",
             "CREATE INDEX IF NOT EXISTS idx_products_barcode ON products (barcode);",
             "CREATE INDEX IF NOT EXISTS idx_products_speed_dial ON products (speed_dial_code);",
             "CREATE INDEX IF NOT EXISTS idx_products_name ON products (name);",
@@ -410,4 +411,5 @@ if os.path.exists(frontend_dist_dir):
         return FileResponse(os.path.join(frontend_dist_dir, "index.html"))
 
 if __name__ == "__main__":
-    uvicorn.run("app.main:app", host="0.0.0.0", port=8000, reload=True)
+    port = int(os.environ.get("PORT", 8001))
+    uvicorn.run("app.main:app", host="0.0.0.0", port=port, reload=True)

@@ -93,11 +93,16 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
   const [lockedStyleCode, setLockedStyleCode] = useState<string>('');
   const [isStyleCodeLocked, setIsStyleCodeLocked] = useState<boolean>(true);
 
+  // Transportation / Extra Cost Lock (kept until modal is closed)
+  const [lockedTransportationCost, setLockedTransportationCost] = useState<number>(0);
+  const [isTransportationLocked, setIsTransportationLocked] = useState<boolean>(true);
+
   const [formData, setFormData] = useState({
     name: '',
     barcode: '',
     sku: '',
     purchase_price: 0,
+    transportation_cost: 0,
     selling_price: 0,
     mrp: 0,
     stock_quantity: 1,
@@ -222,6 +227,13 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
   };
 
   useEffect(() => {
+    if (!isOpen) {
+      setLockedTransportationCost(0);
+      setSuccessBanner(null);
+    }
+  }, [isOpen]);
+
+  useEffect(() => {
     if (isOpen) {
       if (product) {
         const parsedExisting = parseProductStyleCode(product.name, product.fabric);
@@ -230,8 +242,9 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
           barcode: product.barcode,
           sku: product.sku || '',
           purchase_price: product.purchase_price,
+          transportation_cost: product.transportation_cost || 0,
           selling_price: product.selling_price,
-          mrp: product.mrp || 0,
+          mrp: product.mrp || product.selling_price || 0,
           stock_quantity: product.stock_quantity,
           category_id: product.category_id,
           subcategory_id: product.subcategory_id,
@@ -259,6 +272,7 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
         setLockedSubcategoryId(product.subcategory_id);
         setLockedMinStockAlert(product.min_stock_alert);
         setLockedStyleCode(parsedExisting.styleCode || '');
+        setLockedTransportationCost(product.transportation_cost || 0);
       } else {
         resetFormForNewItem();
       }
@@ -270,15 +284,17 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
     }
   }, [product, isOpen]);
 
-  const resetFormForNewItem = (nextMinAlert?: number, nextStyleCode?: string) => {
+  const resetFormForNewItem = (nextMinAlert?: number, nextStyleCode?: string, nextTransport?: number) => {
     const timestamp = Date.now().toString();
     const effectiveMinAlert = nextMinAlert !== undefined ? nextMinAlert : lockedMinStockAlert;
     const effectiveStyleCode = nextStyleCode !== undefined ? nextStyleCode : lockedStyleCode;
+    const effectiveTransport = nextTransport !== undefined ? nextTransport : lockedTransportationCost;
     setFormData({
       name: '',
       barcode: `890${timestamp.slice(-9)}`,
       sku: `DLY-${timestamp.slice(-6)}`,
       purchase_price: 0,
+      transportation_cost: isTransportationLocked ? effectiveTransport : 0,
       selling_price: 0,
       mrp: 0,
       stock_quantity: 1,
@@ -313,14 +329,16 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
     setFormData(prev => ({ ...prev, barcode: newBarcode }));
   };
 
-  const handlePriceChange = (purchase: number, selling: number) => {
+  const handlePriceChange = (purchase: number, transportation: number, selling: number) => {
     let margin = 0;
-    if (purchase > 0 && selling > 0) {
-      margin = Math.round(((selling - purchase) / purchase) * 100 * 100) / 100;
+    const effectiveCost = (purchase || 0) + (transportation || 0);
+    if (effectiveCost > 0 && selling > 0) {
+      margin = Math.round(((selling - effectiveCost) / effectiveCost) * 100 * 100) / 100;
     }
     setFormData(prev => ({
       ...prev,
       purchase_price: purchase,
+      transportation_cost: transportation,
       selling_price: selling,
       margin_percent: margin
     }));
@@ -460,8 +478,9 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
             fabric: formData.fabric || undefined,
             season: finalSeason,
             purchase_price: formData.purchase_price,
+            transportation_cost: formData.transportation_cost || 0.0,
             selling_price: formData.selling_price,
-            mrp: formData.mrp || 0.0,
+            mrp: formData.mrp || formData.selling_price || 0.0,
             gst_percent: formData.gst_percent,
             cgst_percent: formData.cgst_percent,
             sgst_percent: formData.sgst_percent,
@@ -491,6 +510,8 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
         } else {
           const singlePayload = {
             ...formData,
+            transportation_cost: formData.transportation_cost || 0.0,
+            mrp: formData.mrp || formData.selling_price || 0.0,
             size: selectedSizes[0] || undefined,
             season: finalSeason,
             speed_dial_code: formData.speed_dial_code.trim() || undefined,
@@ -524,9 +545,12 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
         }
         setLockedMinStockAlert(formData.min_stock_alert);
         setLockedStyleCode(formData.fabric);
+        if (isTransportationLocked) {
+          setLockedTransportationCost(formData.transportation_cost || 0);
+        }
 
         onSaveSuccess();
-        resetFormForNewItem(formData.min_stock_alert, formData.fabric);
+        resetFormForNewItem(formData.min_stock_alert, formData.fabric, formData.transportation_cost);
         requestAnimationFrame(() => {
           nameInputRef.current?.focus();
         });
@@ -569,7 +593,7 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
                 {product ? 'Edit Product' : 'Add Product (Fast Continuous Entry)'}
               </h2>
               <p className="text-[10.5px] text-slate-500">
-                Press <kbd className="px-1 py-0.2 bg-slate-200 dark:bg-slate-700 rounded font-mono font-bold text-[9.5px]">Esc</kbd> to close • Short Code, Category, Vendor &amp; Low Stock stay locked for rapid entry
+                Press <kbd className="px-1 py-0.2 bg-slate-200 dark:bg-slate-700 rounded font-mono font-bold text-[9.5px]">Esc</kbd> to close • Short Code, Category, Vendor, Transport &amp; Low Stock stay locked for rapid entry
               </p>
             </div>
           </div>
@@ -792,7 +816,7 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
               </div>
             </div>
 
-            {/* SECTION 2: Pricing & Stock (4 Columns) */}
+            {/* SECTION 2: Pricing & Stock (4 Columns: Purchase, Transportation, Selling, Quantity) */}
             <div className="grid grid-cols-4 gap-3 bg-slate-50/70 dark:bg-slate-800/40 p-2.5 rounded-xl border border-slate-200/80 dark:border-slate-800">
               <div>
                 <label className="block font-bold text-slate-600 dark:text-slate-300 mb-1">
@@ -803,7 +827,7 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
                   value={formData.purchase_price || ''}
                   onFocus={(e) => e.currentTarget.select()}
                   onClick={(e) => e.currentTarget.select()}
-                  onChange={(e) => handlePriceChange(parseFloat(e.target.value) || 0, formData.selling_price)}
+                  onChange={(e) => handlePriceChange(parseFloat(e.target.value) || 0, formData.transportation_cost, formData.selling_price)}
                   placeholder="0"
                   className="w-full px-2.5 py-1.5 font-mono font-bold bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg"
                   min="0"
@@ -811,7 +835,42 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
               </div>
 
               <div>
-                <label className="block font-bold text-pink-600 dark:text-pink-400 mb-1">
+                <div className="flex items-center justify-between mb-1">
+                  <label className="block font-bold text-slate-600 dark:text-slate-300">
+                    Transport / Extra (₹)
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => setIsTransportationLocked(!isTransportationLocked)}
+                    className={`flex items-center gap-1 text-[10px] px-1.5 py-0.5 rounded transition-colors ${
+                      isTransportationLocked ? 'bg-slate-200 text-slate-800 dark:bg-slate-700 dark:text-slate-200 font-bold' : 'bg-slate-100 text-slate-500 dark:bg-slate-800 dark:text-slate-400'
+                    }`}
+                    title="Keep Transport Cost locked for continuous product entry until modal is closed"
+                  >
+                    {isTransportationLocked ? <Lock className="w-2.5 h-2.5" /> : <Unlock className="w-2.5 h-2.5" />}
+                    <span>{isTransportationLocked ? 'Locked' : 'Unlock'}</span>
+                  </button>
+                </div>
+                <input
+                  type="number"
+                  value={formData.transportation_cost || ''}
+                  onFocus={(e) => e.currentTarget.select()}
+                  onClick={(e) => e.currentTarget.select()}
+                  onChange={(e) => {
+                    const val = parseFloat(e.target.value) || 0;
+                    if (isTransportationLocked) {
+                      setLockedTransportationCost(val);
+                    }
+                    handlePriceChange(formData.purchase_price, val, formData.selling_price);
+                  }}
+                  placeholder="0"
+                  className="w-full px-2.5 py-1.5 font-mono font-bold bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 focus:border-slate-500 rounded-lg focus:outline-none"
+                  min="0"
+                />
+              </div>
+
+              <div>
+                <label className="block font-bold text-slate-600 dark:text-slate-300 mb-1">
                   Selling Price (₹) *
                 </label>
                 <input
@@ -819,27 +878,11 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
                   value={formData.selling_price || ''}
                   onFocus={(e) => e.currentTarget.select()}
                   onClick={(e) => e.currentTarget.select()}
-                  onChange={(e) => handlePriceChange(formData.purchase_price, parseFloat(e.target.value) || 0)}
+                  onChange={(e) => handlePriceChange(formData.purchase_price, formData.transportation_cost, parseFloat(e.target.value) || 0)}
                   placeholder="0"
-                  className="w-full px-2.5 py-1.5 font-mono font-bold bg-white dark:bg-slate-900 border border-pink-300 dark:border-pink-800 focus:border-pink-600 rounded-lg focus:outline-none"
+                  className="w-full px-2.5 py-1.5 font-mono font-bold bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 focus:border-slate-500 rounded-lg focus:outline-none"
                   required
                   min="1"
-                />
-              </div>
-
-              <div>
-                <label className="block font-bold text-slate-600 dark:text-slate-300 mb-1">
-                  MRP (₹)
-                </label>
-                <input
-                  type="number"
-                  value={formData.mrp || ''}
-                  onFocus={(e) => e.currentTarget.select()}
-                  onClick={(e) => e.currentTarget.select()}
-                  onChange={(e) => setFormData({ ...formData, mrp: parseFloat(e.target.value) || 0 })}
-                  placeholder="0"
-                  className="w-full px-2.5 py-1.5 font-mono bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg"
-                  min="0"
                 />
               </div>
 
@@ -1207,6 +1250,14 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
           {/* Sticky Footer Submit Action */}
           <div className="px-5 py-3 bg-slate-50 dark:bg-slate-800/80 border-t border-slate-200 dark:border-slate-800 flex items-center justify-between">
             <div className="flex items-center gap-3 text-xs font-mono text-slate-500">
+              <span>
+                Landed Cost: <strong className="text-slate-800 dark:text-slate-200">₹{((formData.purchase_price || 0) + (formData.transportation_cost || 0)).toFixed(2)}</strong>
+              </span>
+              <span>
+                Net Profit: <strong className={((formData.selling_price || 0) - ((formData.purchase_price || 0) + (formData.transportation_cost || 0))) >= 0 ? "text-emerald-600" : "text-rose-500"}>
+                  ₹{((formData.selling_price || 0) - ((formData.purchase_price || 0) + (formData.transportation_cost || 0))).toFixed(2)}/pc
+                </strong>
+              </span>
               <span>
                 Margin: <strong className="text-emerald-600">{formData.margin_percent}%</strong>
               </span>

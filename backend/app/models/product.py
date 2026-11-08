@@ -1,5 +1,5 @@
 from datetime import datetime
-from sqlalchemy import Column, Integer, String, Float, Boolean, DateTime, ForeignKey, Index, Text
+from sqlalchemy import Column, Integer, String, Float, Numeric, Boolean, DateTime, ForeignKey, Index, Text
 from sqlalchemy.orm import relationship
 from app.core.database import Base
 
@@ -30,6 +30,9 @@ class Product(Base):
     
     # Financials
     purchase_price = Column(Float, default=0.0, nullable=False)
+    transportation_cost = Column(Float, default=0.0, nullable=False)
+    extra_charges = Column(Float, default=0.0, nullable=True)
+    average_landed_cost = Column(Numeric(14, 4), default=0.0000, nullable=False)
     selling_price = Column(Float, default=0.0, nullable=False)
     mrp = Column(Float, default=0.0, nullable=False)
     gst_percent = Column(Float, default=0.0, nullable=False)
@@ -62,6 +65,8 @@ class Product(Base):
     purchase_items = relationship("PurchaseItem", back_populates="product")
     return_items = relationship("ReturnItem", back_populates="product")
     price_history = relationship("ProductPriceHistory", back_populates="product", cascade="all, delete-orphan", order_by="desc(ProductPriceHistory.created_at)")
+    inventory_movements = relationship("InventoryMovement", back_populates="product", cascade="all, delete-orphan", order_by="desc(InventoryMovement.created_at)")
+    snapshots = relationship("InventorySnapshot", back_populates="product", cascade="all, delete-orphan")
 
     # Composite Index
     __table_args__ = (

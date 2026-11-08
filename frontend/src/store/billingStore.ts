@@ -154,7 +154,7 @@ export const useBillingStore = create<BillingState>((set, get) => ({
           color: product.color,
           quantity: quantity,
           unit_price: product.selling_price,
-          cost_price: product.purchase_price || 0,
+          cost_price: (product.purchase_price || 0) + (product.transportation_cost || 0),
           discount_amount: 0,
           tax_percent: taxPct,
           tax_amount: taxVal,

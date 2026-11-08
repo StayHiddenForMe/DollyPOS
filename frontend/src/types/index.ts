@@ -61,6 +61,7 @@ export interface Product {
   tags?: string;
   description?: string;
   purchase_price: number;
+  transportation_cost?: number;
   selling_price: number;
   mrp: number;
   gst_percent: number;

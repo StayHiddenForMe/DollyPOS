@@ -96,7 +96,7 @@ def get_dead_stock_analysis(
     
     # Calculate complete catalog metrics across all items matching the stagnation duration
     catalog_totals = db.query(
-        func.sum(Product.stock_quantity * Product.purchase_price).label("trapped_capital"),
+        func.sum(Product.stock_quantity * (Product.purchase_price + func.coalesce(Product.transportation_cost, 0.0))).label("trapped_capital"),
         func.sum(Product.stock_quantity).label("total_units"),
         func.count(Product.id).label("total_count")
     ).filter(
@@ -117,7 +117,7 @@ def get_dead_stock_analysis(
     items = analytics_service.get_dead_stock(db, days=days, limit=200)
     
     # Also include damaged stock valuation for complete reconciliation
-    damaged_valuation = db.query(func.sum(Product.damaged_quantity * Product.purchase_price)).filter(Product.is_active == True).scalar() or 0.0
+    damaged_valuation = db.query(func.sum(Product.damaged_quantity * (Product.purchase_price + func.coalesce(Product.transportation_cost, 0.0)))).filter(Product.is_active == True).scalar() or 0.0
     damaged_units = db.query(func.sum(Product.damaged_quantity)).filter(Product.is_active == True).scalar() or 0
     
     return {

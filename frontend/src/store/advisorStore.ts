@@ -1,7 +1,8 @@
 import { create } from 'zustand';
 import api from '../utils/api';
 
-export type AdvisorTab = 'DEADSTOCK' | 'PRICING' | 'CUSTOMERS' | 'CATEGORIES' | 'SEASONAL';
+export type AdvisorTab = 'BI_DASHBOARD' | 'DEADSTOCK' | 'CUSTOMERS';
+export type BISubTab = 'VALUATION' | 'CATEGORIES' | 'PERFORMANCE';
 
 interface AdvisorState {
   activeTab: AdvisorTab;
@@ -10,54 +11,47 @@ interface AdvisorState {
   deadStock: any[];
   deadStockSummary: any;
   customerSegments: any;
-  pricingSuggestions: any[];
-  categoryMatrix: any[];
-  categoryStockData: any;
-  seasonalAdvisory: any;
   loading: boolean;
   
-  // Category Matrix drill-down UI state
-  selectedCategoryFilter: number | 'ALL';
-  selectedSubcategoryFilter: number | 'ALL';
-  productSearchQuery: string;
-  sortColumn: string;
-  sortDirection: 'asc' | 'desc';
-  currentPage: number;
-  pageSize: number;
+  // Business Intelligence State
+  biPeriod: string;
+  biStartDate: string;
+  biEndDate: string;
+  biActiveSubTab: BISubTab;
+  biValuation: any;
+  biCategoryMatrix: any;
+  biProductPerformance: any;
+  biLoading: boolean;
 
   // Actions
   setActiveTab: (tab: AdvisorTab) => void;
   setDeadStockDays: (days: number) => void;
-  setSelectedCategoryFilter: (catId: number | 'ALL') => void;
-  setSelectedSubcategoryFilter: (subcatId: number | 'ALL') => void;
-  setProductSearchQuery: (query: string) => void;
-  handleSortToggle: (col: string) => void;
-  setCurrentPage: (page: number) => void;
-  setPageSize: (size: number) => void;
+  setBiPeriod: (period: string) => void;
+  setBiCustomDates: (start: string, end: string) => void;
+  setBiActiveSubTab: (subTab: BISubTab) => void;
   fetchData: (tab?: AdvisorTab, force?: boolean) => Promise<void>;
+  fetchBIData: (force?: boolean) => Promise<void>;
   clearCache: () => void;
 }
 
 export const useAdvisorStore = create<AdvisorState>((set, get) => ({
-  activeTab: 'DEADSTOCK',
+  activeTab: 'BI_DASHBOARD',
   deadStockDays: 365,
   lastDeadStockDays: null,
   deadStock: [],
   deadStockSummary: null,
   customerSegments: null,
-  pricingSuggestions: [],
-  categoryMatrix: [],
-  categoryStockData: null,
-  seasonalAdvisory: null,
   loading: false,
 
-  selectedCategoryFilter: 'ALL',
-  selectedSubcategoryFilter: 'ALL',
-  productSearchQuery: '',
-  sortColumn: 'name',
-  sortDirection: 'asc',
-  currentPage: 1,
-  pageSize: 50,
+  // Business Intelligence Defaults
+  biPeriod: 'this_month',
+  biStartDate: '',
+  biEndDate: '',
+  biActiveSubTab: 'VALUATION',
+  biValuation: null,
+  biCategoryMatrix: null,
+  biProductPerformance: null,
+  biLoading: false,
 
   setActiveTab: (tab) => {
     set({ activeTab: tab });
@@ -69,57 +63,66 @@ export const useAdvisorStore = create<AdvisorState>((set, get) => ({
     get().fetchData('DEADSTOCK', true);
   },
 
-  setSelectedCategoryFilter: (catId) => {
-    set({
-      selectedCategoryFilter: catId,
-      selectedSubcategoryFilter: 'ALL',
-      productSearchQuery: '',
-      currentPage: 1
-    });
+  setBiPeriod: (period) => {
+    set({ biPeriod: period });
+    get().fetchBIData(true);
   },
 
-  setSelectedSubcategoryFilter: (subcatId) => {
-    set({
-      selectedSubcategoryFilter: subcatId,
-      currentPage: 1
-    });
+  setBiCustomDates: (start, end) => {
+    set({ biStartDate: start, biEndDate: end, biPeriod: 'custom' });
+    get().fetchBIData(true);
   },
 
-  setProductSearchQuery: (query) => {
-    set({
-      productSearchQuery: query,
-      currentPage: 1
-    });
+  setBiActiveSubTab: (subTab) => {
+    set({ biActiveSubTab: subTab });
+    get().fetchBIData(false);
   },
 
-  handleSortToggle: (col) => {
-    const { sortColumn, sortDirection } = get();
-    if (sortColumn === col) {
-      set({ sortDirection: sortDirection === 'asc' ? 'desc' : 'asc' });
-    } else {
-      set({ sortColumn: col, sortDirection: 'asc' });
+  fetchBIData: async (force = false) => {
+    const state = get();
+    const { biActiveSubTab, biPeriod, biStartDate, biEndDate } = state;
+
+    set({ biLoading: true });
+    try {
+      const dateParams = biPeriod === 'custom' && biStartDate 
+        ? `period=custom&start_date=${biStartDate}&end_date=${biEndDate || biStartDate}`
+        : `period=${biPeriod}`;
+
+      if (biActiveSubTab === 'VALUATION') {
+        if (!state.biValuation || force) {
+          const res = await api.get('/bi/inventory-valuation');
+          set({ biValuation: res.data });
+        }
+      } else if (biActiveSubTab === 'CATEGORIES') {
+        if (!state.biCategoryMatrix || force) {
+          const res = await api.get(`/bi/category-matrix?${dateParams}`);
+          set({ biCategoryMatrix: res.data });
+        }
+      } else if (biActiveSubTab === 'PERFORMANCE') {
+        if (!state.biProductPerformance || force) {
+          const res = await api.get(`/bi/product-performance?${dateParams}&limit=20`);
+          set({ biProductPerformance: res.data });
+        }
+      }
+    } catch (e) {
+      console.error('Failed to fetch BI data', e);
+    } finally {
+      set({ biLoading: false });
     }
-  },
-
-  setCurrentPage: (page) => {
-    set({ currentPage: Math.max(1, page) });
-  },
-
-  setPageSize: (size) => {
-    set({ pageSize: size, currentPage: 1 });
   },
 
   fetchData: async (tabToFetch?: AdvisorTab, force = false) => {
     const state = get();
     const tab = tabToFetch || state.activeTab;
 
-    // Check if we already have valid cached data in memory
+    if (tab === 'BI_DASHBOARD') {
+      await state.fetchBIData(force);
+      return;
+    }
+
     if (!force) {
       if (tab === 'DEADSTOCK' && state.deadStockSummary !== null && state.lastDeadStockDays === state.deadStockDays) return;
-      if (tab === 'PRICING' && state.pricingSuggestions.length > 0) return;
       if (tab === 'CUSTOMERS' && state.customerSegments !== null) return;
-      if (tab === 'CATEGORIES' && state.categoryStockData !== null && state.categoryMatrix.length > 0) return;
-      if (tab === 'SEASONAL' && state.seasonalAdvisory !== null) return;
     }
 
     set({ loading: true });
@@ -131,24 +134,9 @@ export const useAdvisorStore = create<AdvisorState>((set, get) => ({
           deadStockSummary: res.data,
           lastDeadStockDays: state.deadStockDays
         });
-      } else if (tab === 'PRICING') {
-        const res = await api.get('/ai/pricing-suggestions');
-        set({ pricingSuggestions: res.data || [] });
       } else if (tab === 'CUSTOMERS') {
         const res = await api.get('/ai/customer-segments');
         set({ customerSegments: res.data });
-      } else if (tab === 'CATEGORIES') {
-        const [matrixRes, stockRes] = await Promise.all([
-          api.get('/ai/category-matrix'),
-          api.get('/ai/category-stock-analytics')
-        ]);
-        set({
-          categoryMatrix: matrixRes.data || [],
-          categoryStockData: stockRes.data || null
-        });
-      } else if (tab === 'SEASONAL') {
-        const res = await api.get('/ai/seasonal-advisory');
-        set({ seasonalAdvisory: res.data });
       }
     } catch (e) {
       console.error('Failed to fetch Smart Advisor data', e);
@@ -162,10 +150,9 @@ export const useAdvisorStore = create<AdvisorState>((set, get) => ({
       deadStock: [],
       deadStockSummary: null,
       customerSegments: null,
-      pricingSuggestions: [],
-      categoryMatrix: [],
-      categoryStockData: null,
-      seasonalAdvisory: null,
+      biValuation: null,
+      biCategoryMatrix: null,
+      biProductPerformance: null,
       lastDeadStockDays: null
     });
   }

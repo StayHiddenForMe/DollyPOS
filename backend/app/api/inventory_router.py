@@ -20,6 +20,7 @@ from app.schemas.product_schema import (
 from app.core.audit import log_action
 from app.services.analytics_service import analytics_service
 from app.services.cloud_sync_service import trigger_instant_cloud_sync
+from app.services.inventory_ledger_service import inventory_ledger_service
 
 router = APIRouter(prefix="/inventory", tags=["Inventory Management"])
 
@@ -262,9 +263,10 @@ def create_product(
         if dup_code:
             raise HTTPException(status_code=400, detail=f"Speed dial code '{clean_code}' is already assigned to '{dup_code.name}'")
 
+    effective_cost = product_in.purchase_price + (product_in.transportation_cost or 0.0)
     margin_percent = product_in.margin_percent
-    if margin_percent == 0 and product_in.purchase_price > 0 and product_in.selling_price > 0:
-        margin_percent = round(((product_in.selling_price - product_in.purchase_price) / product_in.purchase_price) * 100, 2)
+    if margin_percent == 0 and effective_cost > 0 and product_in.selling_price > 0:
+        margin_percent = round(((product_in.selling_price - effective_cost) / effective_cost) * 100, 2)
 
     product_dict = product_in.model_dump(exclude={"category_name", "subcategory_name"})
     product_dict["margin_percent"] = margin_percent
@@ -285,9 +287,19 @@ def create_product(
     product_dict["sgst_percent"] = sgst_val
 
     product = Product(**product_dict)
+    product.average_landed_cost = (product.purchase_price or 0.0) + (product.transportation_cost or 0.0)
     
     db.add(product)
     db.flush()
+
+    if (product.stock_quantity or 0) > 0:
+        inventory_ledger_service.record_manual_stock_adjustment(
+            db=db,
+            product=product,
+            new_stock_quantity=product.stock_quantity,
+            reason="Initial Product Creation Setup",
+            user_id=current_user.id
+        )
 
     history = ProductPriceHistory(
         product_id=product.id,
@@ -321,27 +333,37 @@ def create_multi_size_products(
     created_products = []
     base_timestamp = int(datetime.utcnow().timestamp())
 
+    effective_cost = payload.purchase_price + (payload.transportation_cost or 0.0)
     margin_percent = 0.0
-    if payload.purchase_price > 0 and payload.selling_price > 0:
-        margin_percent = round(((payload.selling_price - payload.purchase_price) / payload.purchase_price) * 100, 2)
+    if effective_cost > 0 and payload.selling_price > 0:
+        margin_percent = round(((payload.selling_price - effective_cost) / effective_cost) * 100, 2)
 
     user_base_barcode = payload.base_barcode.strip() if (payload.base_barcode and payload.base_barcode.strip()) else None
 
-    for idx, sz in enumerate(payload.sizes):
-        if user_base_barcode:
-            if idx == 0 and len(payload.sizes) == 1:
-                barcode_val = user_base_barcode
-            elif len(user_base_barcode) <= 10 and user_base_barcode.isdigit():
-                barcode_val = f"{user_base_barcode}{idx:02d}"
-            else:
-                barcode_val = f"{user_base_barcode}-{sz}"
+    # Derive 10-digit clean numeric prefix for variants so that final variant barcodes are strictly 12 digits (Code128-C compatible)
+    if user_base_barcode and user_base_barcode.isdigit():
+        if len(user_base_barcode) >= 10:
+            numeric_prefix = user_base_barcode[:10]
         else:
-            barcode_val = f"890{base_timestamp}{idx:02d}"
+            numeric_prefix = user_base_barcode.ljust(10, '0')
+    else:
+        # Standard GS1-style: 890 + last 7 digits of timestamp
+        numeric_prefix = f"890{str(base_timestamp)[-7:]}"
 
-        # Check unique barcode collision
-        existing = db.query(Product).filter(Product.barcode == barcode_val).first()
-        if existing:
-            barcode_val = f"{barcode_val}_{base_timestamp % 1000}"
+    for idx, sz in enumerate(payload.sizes):
+        seq = idx + 1
+        barcode_val = f"{numeric_prefix}{seq:02d}"
+
+        # Ensure unique numeric barcode with zero collisions and NO hyphens/letters
+        collision_offset = 0
+        while db.query(Product).filter(Product.barcode == barcode_val).first():
+            collision_offset += 1
+            if seq + collision_offset <= 99:
+                barcode_val = f"{numeric_prefix}{seq + collision_offset:02d}"
+            else:
+                new_seed = (base_timestamp + collision_offset) % 10000000
+                numeric_prefix = f"890{new_seed:07d}"
+                barcode_val = f"{numeric_prefix}01"
 
         sku_val = f"DLY-{sz}-{base_timestamp}"
         speed_code = f"{payload.speed_dial_code}-{sz}" if (payload.speed_dial_code and len(payload.sizes) > 1) else payload.speed_dial_code
@@ -361,8 +383,10 @@ def create_multi_size_products(
             fabric=payload.fabric,
             season=payload.season,
             purchase_price=payload.purchase_price,
+            transportation_cost=payload.transportation_cost or 0.0,
+            average_landed_cost=effective_cost,
             selling_price=payload.selling_price,
-            mrp=payload.mrp or 0.0,
+            mrp=payload.mrp or payload.selling_price or 0.0,
             gst_percent=payload.gst_percent,
             cgst_percent=payload.cgst_percent if (payload.cgst_percent or payload.sgst_percent) else round(payload.gst_percent / 2.0, 2),
             sgst_percent=payload.sgst_percent if (payload.cgst_percent or payload.sgst_percent) else round(payload.gst_percent / 2.0, 2),
@@ -376,6 +400,15 @@ def create_multi_size_products(
         )
         db.add(prod)
         db.flush()
+
+        if (prod.stock_quantity or 0) > 0:
+            inventory_ledger_service.record_manual_stock_adjustment(
+                db=db,
+                product=prod,
+                new_stock_quantity=prod.stock_quantity,
+                reason="Initial Multi-Size Setup",
+                user_id=current_user.id
+            )
 
         history = ProductPriceHistory(
             product_id=prod.id,
@@ -437,15 +470,18 @@ def update_product(
             update_data["is_speed_dial"] = False
 
     p_price_old = product.purchase_price
+    t_cost_old = getattr(product, "transportation_cost", 0.0) or 0.0
     s_price_old = product.selling_price
     mrp_old = product.mrp
 
     p_price = update_data.get("purchase_price", product.purchase_price)
+    t_cost = update_data.get("transportation_cost", getattr(product, "transportation_cost", 0.0) or 0.0)
     s_price = update_data.get("selling_price", product.selling_price)
     mrp_new = update_data.get("mrp", product.mrp)
 
-    if p_price > 0 and s_price > 0:
-        update_data["margin_percent"] = round(((s_price - p_price) / p_price) * 100, 2)
+    effective_cost = (p_price or 0.0) + (t_cost or 0.0)
+    if effective_cost > 0 and s_price > 0:
+        update_data["margin_percent"] = round(((s_price - effective_cost) / effective_cost) * 100, 2)
 
     # Sync GST / CGST / SGST if any is updated
     if "cgst_percent" in update_data or "sgst_percent" in update_data:
@@ -457,10 +493,22 @@ def update_product(
         update_data["cgst_percent"] = round(g_val / 2.0, 2)
         update_data["sgst_percent"] = round(g_val / 2.0, 2)
 
-    price_changed = (p_price != p_price_old) or (s_price != s_price_old) or (mrp_new != mrp_old)
+    price_changed = (p_price != p_price_old) or (t_cost != t_cost_old) or (s_price != s_price_old) or (mrp_new != mrp_old)
+
+    old_stock = product.stock_quantity
+    new_stock = update_data.get("stock_quantity")
+    if new_stock is not None and new_stock != old_stock:
+        inventory_ledger_service.record_manual_stock_adjustment(
+            db=db,
+            product=product,
+            new_stock_quantity=new_stock,
+            reason=reason or "Manual Inventory Adjustment",
+            user_id=current_user.id
+        )
 
     for field, value in update_data.items():
-        setattr(product, field, value)
+        if field != "stock_quantity": # already adjusted with ledger record if changed
+            setattr(product, field, value)
 
     if price_changed:
         history = ProductPriceHistory(
@@ -525,11 +573,29 @@ def delete_product(
     if not product:
         raise HTTPException(status_code=404, detail="Product not found")
 
-    product.is_active = False
-    db.commit()
-    log_action(db, user_id=current_user.id, action_type="DELETE_PRODUCT", entity="PRODUCT", entity_id=str(product.id))
-    trigger_instant_cloud_sync()
-    return {"message": "Product deactivated successfully"}
+    from app.models.invoice import InvoiceItem
+    from app.models.purchase import PurchaseItem
+    from app.models.return_order import ReturnItem
+
+    has_invoices = db.query(InvoiceItem).filter(InvoiceItem.product_id == product_id).first() is not None
+    has_purchases = db.query(PurchaseItem).filter(PurchaseItem.product_id == product_id).first() is not None
+    has_returns = db.query(ReturnItem).filter(ReturnItem.product_id == product_id).first() is not None
+
+    if not has_invoices and not has_purchases and not has_returns:
+        # Zero sales & purchase history: Safe to HARD DELETE completely from database & pgAdmin
+        db.query(ProductPriceHistory).filter(ProductPriceHistory.product_id == product_id).delete(synchronize_session=False)
+        db.delete(product)
+        db.commit()
+        log_action(db, user_id=current_user.id, action_type="HARD_DELETE_PRODUCT", entity="PRODUCT", entity_id=str(product_id), details={"name": product.name, "barcode": product.barcode})
+        trigger_instant_cloud_sync()
+        return {"message": "Product permanently deleted from database", "hard_deleted": True}
+    else:
+        # Has transaction history: SOFT DELETE to protect past invoices, accounting, and tax audits
+        product.is_active = False
+        db.commit()
+        log_action(db, user_id=current_user.id, action_type="DELETE_PRODUCT", entity="PRODUCT", entity_id=str(product.id), details={"name": product.name, "barcode": product.barcode, "soft_deleted": True})
+        trigger_instant_cloud_sync()
+        return {"message": "Product archived (deactivated to preserve past sales and accounting records)", "hard_deleted": False}
 
 # --- Damaged & Defective Products Section ---
 
@@ -578,8 +644,14 @@ def mark_product_damaged(
     if req.quantity <= 0:
         raise HTTPException(status_code=400, detail="Quantity must be greater than 0")
 
-    product.stock_quantity = max(0, product.stock_quantity - req.quantity)
-    product.damaged_quantity += req.quantity
+    # Record in-store shelf damage write-off in movement ledger and update stock & damaged quantities
+    inventory_ledger_service.record_in_store_damage_writeoff(
+        db=db,
+        product=product,
+        quantity=req.quantity,
+        reason=req.reason,
+        user_id=current_user.id
+    )
 
     db.commit()
     db.refresh(product)
@@ -601,11 +673,17 @@ def restock_damaged_product(
     if req.quantity <= 0:
         raise HTTPException(status_code=400, detail="Quantity must be greater than 0")
 
-    if req.quantity > product.damaged_quantity:
+    if req.quantity > (product.damaged_quantity or 0):
         raise HTTPException(status_code=400, detail=f"Cannot restock {req.quantity} pcs. Only {product.damaged_quantity} pcs are in damaged stock.")
 
     product.damaged_quantity -= req.quantity
-    product.stock_quantity += req.quantity
+    inventory_ledger_service.record_return_restock(
+        db=db,
+        product=product,
+        quantity=req.quantity,
+        invoiced_cost=product.average_landed_cost,
+        user_id=current_user.id
+    )
 
     db.commit()
     db.refresh(product)
@@ -663,9 +741,19 @@ def export_inventory_excel(
 
     import pandas as pd
     df = pd.DataFrame(data)
+    if "Barcode" in df.columns:
+        df["Barcode"] = df["Barcode"].astype(str)
+
     output = io.BytesIO()
     with pd.ExcelWriter(output, engine='openpyxl') as writer:
         df.to_excel(writer, index=False, sheet_name='Inventory Catalog')
+        # Explicitly set text format (@) on Barcode column so Excel never formats as float
+        try:
+            ws = writer.sheets['Inventory Catalog']
+            for cell in ws['A']:
+                cell.number_format = '@'
+        except Exception:
+            pass
     output.seek(0)
 
     filename = f"DollyToys_Stock_{'Category_' + str(category_id) if category_id else 'All_Inventory'}.xlsx"
@@ -685,12 +773,19 @@ async def import_inventory_excel(
     import pandas as pd
     contents = await file.read()
     try:
+        # Load with dtype=str to preserve exact numeric barcodes without .0 float conversion
         if file.filename.endswith('.csv'):
-            df = pd.read_csv(io.BytesIO(contents))
+            df = pd.read_csv(io.BytesIO(contents), dtype=str)
         else:
-            df = pd.read_excel(io.BytesIO(contents))
-    except Exception as e:
-        raise HTTPException(status_code=400, detail=f"Failed to parse Excel file: {str(e)}")
+            df = pd.read_excel(io.BytesIO(contents), dtype=str)
+    except Exception:
+        try:
+            if file.filename.endswith('.csv'):
+                df = pd.read_csv(io.BytesIO(contents))
+            else:
+                df = pd.read_excel(io.BytesIO(contents))
+        except Exception as e:
+            raise HTTPException(status_code=400, detail=f"Failed to parse Excel file: {str(e)}")
 
     # Normalize column headers
     df.columns = [str(c).strip().lower().replace(" ", "_").replace("_(₹)", "").replace("(%)", "").replace("(rs)", "").replace("(inr)", "").replace("/", "_") for c in df.columns]
@@ -702,9 +797,20 @@ async def import_inventory_excel(
     cats = db.query(Category).all()
     cat_map = {c.name.lower().strip(): c.id for c in cats}
 
+    def clean_text_field(v) -> str:
+        if v is None or pd.isna(v):
+            return ""
+        s = str(v).strip()
+        if s.lower() == 'nan':
+            return ""
+        # Strip trailing .0 if Excel converted integer/barcode to float
+        if s.endswith('.0'):
+            s = s[:-2]
+        return s
+
     for _, row in df.iterrows():
-        barcode = str(row.get("barcode", "")).strip()
-        if not barcode or barcode.lower() == 'nan':
+        barcode = clean_text_field(row.get("barcode", ""))
+        if not barcode:
             barcode = f"890{int(datetime.utcnow().timestamp() * 1000) % 1000000000:09d}"
 
         name = str(row.get("product_name", row.get("name", row.get("item_name", "")))).strip()
@@ -725,23 +831,12 @@ async def import_inventory_excel(
                 cat_map[c_key] = new_cat.id
                 cat_id = new_cat.id
 
-        size = str(row.get("size", "")).strip()
-        if size.lower() == 'nan': size = None
-
-        color = str(row.get("color", "")).strip()
-        if color.lower() == 'nan': color = None
-
-        fabric = str(row.get("fabric", "")).strip()
-        if fabric.lower() == 'nan': fabric = None
-
-        vendor_code = str(row.get("vendor_code", row.get("vendor", ""))).strip()
-        if vendor_code.lower() == 'nan': vendor_code = None
-
-        season = str(row.get("season___festival", row.get("season", row.get("festival", "")))).strip()
-        if season.lower() == 'nan': season = None
-
-        speed_dial = str(row.get("speed_dial_code", row.get("speed_dial", ""))).strip()
-        if speed_dial.lower() == 'nan': speed_dial = None
+        size = clean_text_field(row.get("size", "")) or None
+        color = clean_text_field(row.get("color", "")) or None
+        fabric = clean_text_field(row.get("fabric", "")) or None
+        vendor_code = clean_text_field(row.get("vendor_code", row.get("vendor", ""))) or None
+        season = clean_text_field(row.get("season___festival", row.get("season", row.get("festival", "")))) or None
+        speed_dial = clean_text_field(row.get("speed_dial_code", row.get("speed_dial", ""))) or None
 
         def safe_float(v, default=0.0):
             try:

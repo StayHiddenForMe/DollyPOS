@@ -3924,12 +3924,12 @@ export const SettingsPage: React.FC = () => {
                     <li>Add Authorized Redirect URI:
                       <div className="mt-1 flex items-center space-x-1.5">
                         <code className="px-2 py-1 bg-white dark:bg-slate-800 border rounded-lg font-mono text-[10px] text-blue-600 select-all">
-                          http://localhost:8000/api/v1/google-drive/callback
+                          http://localhost:8001/api/v1/google-drive/callback
                         </code>
                         <button
                           type="button"
                           onClick={() => {
-                            navigator.clipboard.writeText('http://localhost:8000/api/v1/google-drive/callback');
+                            navigator.clipboard.writeText('http://localhost:8001/api/v1/google-drive/callback');
                             alert('Copied redirect URI to clipboard!');
                           }}
                           className="px-2 py-1 bg-blue-600 text-white rounded-lg font-bold text-[10px] cursor-pointer"

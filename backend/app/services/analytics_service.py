@@ -52,8 +52,8 @@ class AnalyticsService:
             Expense.expense_date <= today_end
         ).scalar() or 0.0
 
-        # 3. Today's COGS (1 SQL query bounded to today)
-        today_cogs = db.query(
+        # 3. Today's COGS (Gross COGS - Restocked Returned COGS)
+        today_gross_cogs = db.query(
             func.sum((InvoiceItem.cost_price or 0.0) * InvoiceItem.quantity)
         ).join(Invoice, Invoice.id == InvoiceItem.invoice_id)\
          .filter(
@@ -63,15 +63,33 @@ class AnalyticsService:
             Invoice.is_held == False
         ).scalar() or 0.0
         
-        # Today's Cash/UPI Refunds
+        # Today's Cash/UPI/Store Credit Refunds
         today_cash_refunds = db.query(func.coalesce(func.sum(ReturnOrder.total_refund_amount), 0.0)).filter(
             ReturnOrder.created_at >= today_start,
             ReturnOrder.created_at <= today_end,
             ReturnOrder.return_type.in_([ReturnType.REFUND_CASH, ReturnType.REFUND_UPI, ReturnType.STORE_CREDIT])
         ).scalar() or 0.0
 
+        # Today's Returned Restocked COGS (items in saleable condition placed back in shop)
+        today_returned_cogs = db.query(
+            func.coalesce(
+                func.sum(
+                    (func.coalesce(Product.purchase_price, 0.0) + func.coalesce(Product.transportation_cost, 0.0)) * ReturnItem.quantity
+                ),
+                0.0
+            )
+        ).select_from(ReturnItem)\
+         .join(ReturnOrder, ReturnOrder.id == ReturnItem.return_id)\
+         .outerjoin(Product, (Product.id == ReturnItem.product_id) | ((Product.barcode == ReturnItem.barcode) & (ReturnItem.barcode != None)))\
+         .filter(
+            ReturnOrder.created_at >= today_start,
+            ReturnOrder.created_at <= today_end,
+            ReturnItem.restocked == True
+        ).scalar() or 0.0
+
+        today_net_cogs = max(0.0, float(today_gross_cogs) - float(today_returned_cogs))
         today_net_sales = max(0.0, today_sales - float(today_cash_refunds))
-        today_gross_profit = today_net_sales - float(today_cogs)
+        today_gross_profit = today_net_sales - float(today_net_cogs)
         today_net_profit = today_gross_profit - float(today_expenses)
 
         # 4. Low stock count
@@ -103,7 +121,7 @@ class AnalyticsService:
 
         # 6. Total Inventory Valuation
         inventory_valuation = db.query(
-            func.sum(Product.stock_quantity * Product.purchase_price)
+            func.sum(Product.stock_quantity * (Product.purchase_price + func.coalesce(Product.transportation_cost, 0.0)))
         ).filter(Product.is_active == True).scalar() or 0.0
 
         return {
@@ -144,7 +162,8 @@ class AnalyticsService:
 
         results = []
         for p in products:
-            capital_trapped = p.stock_quantity * p.purchase_price
+            effective_cost = float(p.purchase_price or 0.0) + float(getattr(p, 'transportation_cost', 0.0) or 0.0)
+            capital_trapped = p.stock_quantity * effective_cost
             last_sold_ist = convert_utc_to_ist(p.last_sold_at)
             created_ist = convert_utc_to_ist(p.created_at)
             if last_sold_ist:
@@ -163,6 +182,8 @@ class AnalyticsService:
                 "color": p.color,
                 "stock_quantity": p.stock_quantity,
                 "purchase_price": p.purchase_price,
+                "transportation_cost": getattr(p, 'transportation_cost', 0.0) or 0.0,
+                "effective_cost": round(effective_cost, 2),
                 "selling_price": p.selling_price,
                 "capital_trapped": round(capital_trapped, 2),
                 "trapped_capital": round(capital_trapped, 2),
@@ -224,9 +245,39 @@ class AnalyticsService:
         exp_day_expr = get_ist_date_expr(Expense.expense_date, dialect, "YYYY-MM-DD")
         inv_month_expr = get_ist_date_expr(Invoice.created_at, dialect, "YYYY-MM")
         exp_month_expr = get_ist_date_expr(Expense.expense_date, dialect, "YYYY-MM")
+        ret_day_expr = get_ist_date_expr(ReturnOrder.created_at, dialect, "YYYY-MM-DD")
+        ret_month_expr = get_ist_date_expr(ReturnOrder.created_at, dialect, "YYYY-MM")
 
         # 1. Determine Smart Aggregation Granularity (Daily for <=45d, Weekly for 46-400d, Monthly for >400d/5Y)
         daily_timeline = []
+
+        if days_count <= 400:
+            daily_refund_query = db.query(
+                ret_day_expr.label("p_str"),
+                func.coalesce(func.sum(ReturnOrder.total_refund_amount), 0.0).label("refunds")
+            ).filter(
+                ReturnOrder.created_at >= start_date,
+                ReturnOrder.created_at <= end_date,
+                ReturnOrder.return_type.in_([ReturnType.REFUND_CASH, ReturnType.REFUND_UPI, ReturnType.STORE_CREDIT])
+            ).group_by(ret_day_expr).all()
+
+            daily_ret_cogs_query = db.query(
+                ret_day_expr.label("p_str"),
+                func.coalesce(
+                    func.sum((func.coalesce(Product.purchase_price, 0.0) + func.coalesce(Product.transportation_cost, 0.0)) * ReturnItem.quantity),
+                    0.0
+                ).label("ret_cogs")
+            ).select_from(ReturnItem)\
+             .join(ReturnOrder, ReturnOrder.id == ReturnItem.return_id)\
+             .outerjoin(Product, (Product.id == ReturnItem.product_id) | ((Product.barcode == ReturnItem.barcode) & (ReturnItem.barcode != None)))\
+             .filter(
+                ReturnOrder.created_at >= start_date,
+                ReturnOrder.created_at <= end_date,
+                ReturnItem.restocked == True
+            ).group_by(ret_day_expr).all()
+
+            refund_map = {r.p_str: float(r.refunds or 0.0) for r in daily_refund_query}
+            ret_cogs_map = {r.p_str: float(r.ret_cogs or 0.0) for r in daily_ret_cogs_query}
 
         if days_count <= 45:
             # Daily granularity
@@ -272,12 +323,16 @@ class AnalyticsService:
                 d_str = d.strftime("%Y-%m-%d")
                 row = inv_map.get(d_str)
 
-                rev = float(row.revenue or 0.0) if row else 0.0
+                gross_rev = float(row.revenue or 0.0) if row else 0.0
+                ref_amt = refund_map.get(d_str, 0.0)
+                rev = max(0.0, gross_rev - ref_amt)
                 bills = int(row.bills_count or 0) if row else 0
                 cash = float(row.cash or 0.0) if row else 0.0
                 upi = float(row.upi or 0.0) if row else 0.0
                 credit = float(row.credit or 0.0) if row else 0.0
-                cogs = cogs_map.get(d_str, 0.0)
+                gross_cogs = cogs_map.get(d_str, 0.0)
+                ret_cogs = ret_cogs_map.get(d_str, 0.0)
+                cogs = max(0.0, gross_cogs - ret_cogs)
                 exp = exp_map.get(d_str, 0.0)
                 gp = rev - cogs
                 np = gp - exp
@@ -325,7 +380,7 @@ class AnalyticsService:
                 inv_day_expr.label("day_str"),
                 func.sum((InvoiceItem.cost_price or 0.0) * InvoiceItem.quantity).label("cogs")
             ).join(InvoiceItem, InvoiceItem.invoice_id == Invoice.id)\
-             .filter(
+              .filter(
                 Invoice.created_at >= start_date,
                 Invoice.created_at <= end_date,
                 Invoice.is_cancelled == False,
@@ -345,20 +400,24 @@ class AnalyticsService:
             exp_map = {r.day_str: float(r.expenses or 0.0) for r in daily_exp_query}
 
             for w_start, w_end in weekly_slots:
-                rev, bills, cash, upi, credit, cogs, exp = 0.0, 0, 0.0, 0.0, 0.0, 0.0, 0.0
+                gross_rev, bills, cash, upi, credit, gross_cogs, exp, ref_tot, ret_cogs_tot = 0.0, 0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0
                 cur_d = w_start
                 while cur_d <= w_end:
                     ds = cur_d.strftime("%Y-%m-%d")
                     if ds in inv_map:
-                        rev += float(inv_map[ds].revenue or 0.0)
+                        gross_rev += float(inv_map[ds].revenue or 0.0)
                         bills += int(inv_map[ds].bills_count or 0)
                         cash += float(inv_map[ds].cash or 0.0)
                         upi += float(inv_map[ds].upi or 0.0)
                         credit += float(inv_map[ds].credit or 0.0)
-                    cogs += cogs_map.get(ds, 0.0)
+                    gross_cogs += cogs_map.get(ds, 0.0)
                     exp += exp_map.get(ds, 0.0)
+                    ref_tot += refund_map.get(ds, 0.0)
+                    ret_cogs_tot += ret_cogs_map.get(ds, 0.0)
                     cur_d += timedelta(days=1)
 
+                rev = max(0.0, gross_rev - ref_tot)
+                cogs = max(0.0, gross_cogs - ret_cogs_tot)
                 lbl = f"{w_start.strftime('%d %b')} - {w_end.strftime('%d %b')}"
                 full_lbl = f"{w_start.strftime('%d %b %Y')} to {w_end.strftime('%d %b %Y')} (Weekly Aggregate)"
                 gp = rev - cogs
@@ -414,9 +473,35 @@ class AnalyticsService:
                 Expense.expense_date <= end_date
             ).group_by(exp_month_expr).all()
 
+            monthly_refund_query = db.query(
+                ret_month_expr.label("month_str"),
+                func.coalesce(func.sum(ReturnOrder.total_refund_amount), 0.0).label("refunds")
+            ).filter(
+                ReturnOrder.created_at >= start_date,
+                ReturnOrder.created_at <= end_date,
+                ReturnOrder.return_type.in_([ReturnType.REFUND_CASH, ReturnType.REFUND_UPI, ReturnType.STORE_CREDIT])
+            ).group_by(ret_month_expr).all()
+
+            monthly_ret_cogs_query = db.query(
+                ret_month_expr.label("month_str"),
+                func.coalesce(
+                    func.sum((func.coalesce(Product.purchase_price, 0.0) + func.coalesce(Product.transportation_cost, 0.0)) * ReturnItem.quantity),
+                    0.0
+                ).label("ret_cogs")
+            ).select_from(ReturnItem)\
+             .join(ReturnOrder, ReturnOrder.id == ReturnItem.return_id)\
+             .outerjoin(Product, (Product.id == ReturnItem.product_id) | ((Product.barcode == ReturnItem.barcode) & (ReturnItem.barcode != None)))\
+             .filter(
+                ReturnOrder.created_at >= start_date,
+                ReturnOrder.created_at <= end_date,
+                ReturnItem.restocked == True
+            ).group_by(ret_month_expr).all()
+
             inv_map = {r.month_str: r for r in monthly_inv_query}
             cogs_map = {r.month_str: float(r.cogs or 0.0) for r in monthly_cogs_query}
             exp_map = {r.month_str: float(r.expenses or 0.0) for r in monthly_exp_query}
+            refund_map = {r.month_str: float(r.refunds or 0.0) for r in monthly_refund_query}
+            ret_cogs_map = {r.month_str: float(r.ret_cogs or 0.0) for r in monthly_ret_cogs_query}
 
             end_ist_date = start_ist_date + timedelta(days=days_count - 1)
             cur_y = start_ist_date.year
@@ -434,12 +519,16 @@ class AnalyticsService:
 
             for m_str in months_list:
                 row = inv_map.get(m_str)
-                rev = float(row.revenue or 0.0) if row else 0.0
+                gross_rev = float(row.revenue or 0.0) if row else 0.0
+                ref_amt = refund_map.get(m_str, 0.0)
+                rev = max(0.0, gross_rev - ref_amt)
                 bills = int(row.bills_count or 0) if row else 0
                 cash = float(row.cash or 0.0) if row else 0.0
                 upi = float(row.upi or 0.0) if row else 0.0
                 credit = float(row.credit or 0.0) if row else 0.0
-                cogs = cogs_map.get(m_str, 0.0)
+                gross_cogs = cogs_map.get(m_str, 0.0)
+                ret_cogs = ret_cogs_map.get(m_str, 0.0)
+                cogs = max(0.0, gross_cogs - ret_cogs)
                 exp = exp_map.get(m_str, 0.0)
                 gp = rev - cogs
                 np = gp - exp

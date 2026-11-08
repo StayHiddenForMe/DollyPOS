@@ -20,6 +20,7 @@ class ProductBase(BaseModel):
     tags: Optional[str] = None
     description: Optional[str] = None
     purchase_price: float = 0.0
+    transportation_cost: float = 0.0
     selling_price: float = 0.0
     mrp: float = 0.0
     gst_percent: float = 0.0
@@ -52,6 +53,7 @@ class ProductMultiSizeCreate(BaseModel):
     fabric: Optional[str] = None
     season: Optional[str] = "All-Season"
     purchase_price: float = 0.0
+    transportation_cost: float = 0.0
     selling_price: float = 0.0
     mrp: float = 0.0
     gst_percent: float = 0.0
@@ -81,6 +83,7 @@ class ProductUpdate(BaseModel):
     tags: Optional[str] = None
     description: Optional[str] = None
     purchase_price: Optional[float] = None
+    transportation_cost: Optional[float] = None
     selling_price: Optional[float] = None
     mrp: Optional[float] = None
     gst_percent: Optional[float] = None

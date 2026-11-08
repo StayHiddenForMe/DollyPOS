@@ -20,6 +20,7 @@ from app.services.receipt_service import receipt_service
 from app.services.upi_service import upi_service
 from app.core.audit import log_action
 from app.services.cloud_sync_service import trigger_instant_cloud_sync
+from app.services.inventory_ledger_service import inventory_ledger_service
 
 router = APIRouter(prefix="/billing", tags=["Billing & Checkout"])
 
@@ -194,8 +195,16 @@ def create_invoice(
         if item.product_id and not item.is_unlisted:
             prod = db.query(Product).filter(Product.id == item.product_id).first()
             if prod:
-                prod.stock_quantity = max(0, prod.stock_quantity - item.quantity)
-                prod.last_sold_at = datetime.utcnow()
+                cost_snapshot, mov = inventory_ledger_service.record_sale_deduction(
+                    db=db,
+                    product=prod,
+                    quantity=item.quantity,
+                    invoice_id=invoice.id,
+                    bill_number=invoice.bill_number,
+                    user_id=current_user.id
+                )
+                # Snapshot the mathematically verified AVCO cost onto the invoice line item
+                inv_item.cost_price = float(cost_snapshot)
 
     if sum_items_cgst > 0 or sum_items_sgst > 0:
         invoice.cgst_amount = round(sum_items_cgst, 2)

@@ -373,6 +373,28 @@ class AIAdvisorService:
         # Single bulk query for all active catalog products
         all_products = db.query(Product).filter(Product.is_active == True).all()
 
+        # Query sales by product for fast aggregation into category and subcategory
+        sales_by_product = db.query(
+            InvoiceItem.product_id,
+            func.sum(InvoiceItem.total_price).label("revenue"),
+            func.sum((InvoiceItem.cost_price or 0.0) * InvoiceItem.quantity).label("cogs"),
+            func.sum(InvoiceItem.quantity).label("units_sold")
+        ).join(Invoice, Invoice.id == InvoiceItem.invoice_id)\
+         .filter(Invoice.is_cancelled == False, Invoice.is_held == False)\
+         .group_by(InvoiceItem.product_id).all()
+
+        prod_sales_map = {
+            row.product_id: {
+                "revenue": float(row.revenue or 0.0),
+                "cogs": float(row.cogs or 0.0),
+                "units_sold": int(row.units_sold or 0)
+            }
+            for row in sales_by_product if row.product_id
+        }
+
+        def get_eff_cost(p):
+            return float(p.purchase_price or 0.0) + float(getattr(p, 'transportation_cost', 0.0) or 0.0)
+
         # Pre-group products by category and subcategory
         cat_prods_map = defaultdict(list)
         for p in all_products:
@@ -383,37 +405,61 @@ class AIAdvisorService:
         grand_capital_held = 0.0
         grand_retail_value = 0.0
         grand_damaged_val = 0.0
+        grand_units_sold = 0
+        grand_revenue = 0.0
+        grand_gross_profit = 0.0
         grand_total_skus = len(all_products)
 
         category_summaries = []
         for cat in categories:
             cat_prods = cat_prods_map.get(cat.id, [])
             active_qty = sum(p.stock_quantity for p in cat_prods)
-            damaged_qty = sum(p.damaged_quantity for p in cat_prods)
-            capital_held = sum(p.stock_quantity * p.purchase_price for p in cat_prods)
-            retail_val = sum(p.stock_quantity * p.selling_price for p in cat_prods)
-            damaged_capital = sum(p.damaged_quantity * p.purchase_price for p in cat_prods)
+            damaged_qty = sum(p.damaged_quantity or 0 for p in cat_prods)
+            capital_held = sum(p.stock_quantity * get_eff_cost(p) for p in cat_prods)
+            retail_val = sum(p.stock_quantity * float(p.selling_price or 0.0) for p in cat_prods)
+            damaged_capital = sum((p.damaged_quantity or 0) * get_eff_cost(p) for p in cat_prods)
+
+            cat_sold_units = sum(prod_sales_map.get(p.id, {}).get("units_sold", 0) for p in cat_prods)
+            cat_rev = sum(prod_sales_map.get(p.id, {}).get("revenue", 0.0) for p in cat_prods)
+            cat_cogs = sum(prod_sales_map.get(p.id, {}).get("cogs", 0.0) for p in cat_prods)
+            cat_gp = cat_rev - cat_cogs
+            cat_margin = round((cat_gp / cat_rev * 100), 1) if cat_rev > 0 else 0.0
 
             grand_active_qty += active_qty
             grand_damaged_qty += damaged_qty
             grand_capital_held += capital_held
             grand_retail_value += retail_val
             grand_damaged_val += damaged_capital
+            grand_units_sold += cat_sold_units
+            grand_revenue += cat_rev
+            grand_gross_profit += cat_gp
 
             # Subcategory breakdown using in-memory pre-grouped data
             subcats_data = []
             for sc in cat_subcats_map.get(cat.id, []):
                 sc_prods = [p for p in cat_prods if p.subcategory_id == sc.id]
                 sc_active = sum(p.stock_quantity for p in sc_prods)
-                sc_damaged = sum(p.damaged_quantity for p in sc_prods)
-                sc_capital = sum(p.stock_quantity * p.purchase_price for p in sc_prods)
+                sc_damaged = sum(p.damaged_quantity or 0 for p in sc_prods)
+                sc_capital = sum(p.stock_quantity * get_eff_cost(p) for p in sc_prods)
+                sc_retail = sum(p.stock_quantity * float(p.selling_price or 0.0) for p in sc_prods)
+                sc_sold_units = sum(prod_sales_map.get(p.id, {}).get("units_sold", 0) for p in sc_prods)
+                sc_rev = sum(prod_sales_map.get(p.id, {}).get("revenue", 0.0) for p in sc_prods)
+                sc_cogs = sum(prod_sales_map.get(p.id, {}).get("cogs", 0.0) for p in sc_prods)
+                sc_gp = sc_rev - sc_cogs
+                sc_margin = round((sc_gp / sc_rev * 100), 1) if sc_rev > 0 else 0.0
+
                 subcats_data.append({
                     "id": sc.id,
                     "name": sc.name,
                     "product_count": len(sc_prods),
                     "active_stock_qty": sc_active,
                     "damaged_stock_qty": sc_damaged,
-                    "total_capital_held": round(sc_capital, 2)
+                    "total_capital_held": round(sc_capital, 2),
+                    "total_retail_value": round(sc_retail, 2),
+                    "units_sold": sc_sold_units,
+                    "revenue": round(sc_rev, 2),
+                    "gross_profit": round(sc_gp, 2),
+                    "margin_percent": sc_margin
                 })
 
             category_summaries.append({
@@ -425,6 +471,10 @@ class AIAdvisorService:
                 "total_capital_held": round(capital_held, 2),
                 "total_retail_value": round(retail_val, 2),
                 "total_damaged_capital": round(damaged_capital, 2),
+                "units_sold": cat_sold_units,
+                "revenue": round(cat_rev, 2),
+                "gross_profit": round(cat_gp, 2),
+                "margin_percent": cat_margin,
                 "subcategories": subcats_data,
                 "products": [
                     {
@@ -436,32 +486,46 @@ class AIAdvisorService:
                         "subcategory_id": p.subcategory_id,
                         "subcategory_name": subcat_name_map.get(p.subcategory_id, "General"),
                         "stock_quantity": p.stock_quantity,
-                        "damaged_quantity": p.damaged_quantity,
+                        "damaged_quantity": p.damaged_quantity or 0,
                         "purchase_price": p.purchase_price,
+                        "transportation_cost": getattr(p, "transportation_cost", 0.0) or 0.0,
+                        "effective_cost": round(get_eff_cost(p), 2),
                         "selling_price": p.selling_price,
-                        "total_cost": round(p.stock_quantity * p.purchase_price, 2),
-                        "total_retail": round(p.stock_quantity * p.selling_price, 2),
-                        "damaged_value": round(p.damaged_quantity * p.purchase_price, 2),
-                        "margin_percent": round(((p.selling_price - p.purchase_price) / p.selling_price) * 100, 1) if p.selling_price > 0 else 0
+                        "total_cost": round(p.stock_quantity * get_eff_cost(p), 2),
+                        "total_retail": round(p.stock_quantity * float(p.selling_price or 0.0), 2),
+                        "damaged_value": round((p.damaged_quantity or 0) * get_eff_cost(p), 2),
+                        "margin_percent": round(((p.selling_price - get_eff_cost(p)) / p.selling_price) * 100, 1) if p.selling_price > 0 else 0,
+                        "units_sold": prod_sales_map.get(p.id, {}).get("units_sold", 0),
+                        "revenue": round(prod_sales_map.get(p.id, {}).get("revenue", 0.0), 2),
+                        "gross_profit": round(prod_sales_map.get(p.id, {}).get("revenue", 0.0) - prod_sales_map.get(p.id, {}).get("cogs", 0.0), 2)
                     }
                     for p in cat_prods
                 ]
             })
 
-        # Include uncategorized items so totals match 100% of inventory (including 564 damaged units)
+        # Include uncategorized items so totals match 100% of inventory
         uncat_prods = cat_prods_map.get(None, [])
         if uncat_prods:
             u_active_qty = sum(p.stock_quantity for p in uncat_prods)
-            u_damaged_qty = sum(p.damaged_quantity for p in uncat_prods)
-            u_capital_held = sum(p.stock_quantity * p.purchase_price for p in uncat_prods)
-            u_retail_val = sum(p.stock_quantity * p.selling_price for p in uncat_prods)
-            u_damaged_capital = sum(p.damaged_quantity * p.purchase_price for p in uncat_prods)
+            u_damaged_qty = sum(p.damaged_quantity or 0 for p in uncat_prods)
+            u_capital_held = sum(p.stock_quantity * get_eff_cost(p) for p in uncat_prods)
+            u_retail_val = sum(p.stock_quantity * float(p.selling_price or 0.0) for p in uncat_prods)
+            u_damaged_capital = sum((p.damaged_quantity or 0) * get_eff_cost(p) for p in uncat_prods)
+
+            u_sold_units = sum(prod_sales_map.get(p.id, {}).get("units_sold", 0) for p in uncat_prods)
+            u_rev = sum(prod_sales_map.get(p.id, {}).get("revenue", 0.0) for p in uncat_prods)
+            u_cogs = sum(prod_sales_map.get(p.id, {}).get("cogs", 0.0) for p in uncat_prods)
+            u_gp = u_rev - u_cogs
+            u_margin = round((u_gp / u_rev * 100), 1) if u_rev > 0 else 0.0
 
             grand_active_qty += u_active_qty
             grand_damaged_qty += u_damaged_qty
             grand_capital_held += u_capital_held
             grand_retail_value += u_retail_val
             grand_damaged_val += u_damaged_capital
+            grand_units_sold += u_sold_units
+            grand_revenue += u_rev
+            grand_gross_profit += u_gp
 
             category_summaries.append({
                 "category_id": 0,
@@ -472,6 +536,10 @@ class AIAdvisorService:
                 "total_capital_held": round(u_capital_held, 2),
                 "total_retail_value": round(u_retail_val, 2),
                 "total_damaged_capital": round(u_damaged_capital, 2),
+                "units_sold": u_sold_units,
+                "revenue": round(u_rev, 2),
+                "gross_profit": round(u_gp, 2),
+                "margin_percent": u_margin,
                 "subcategories": [],
                 "products": [
                     {
@@ -483,13 +551,18 @@ class AIAdvisorService:
                         "subcategory_id": p.subcategory_id,
                         "subcategory_name": subcat_name_map.get(p.subcategory_id, "General"),
                         "stock_quantity": p.stock_quantity,
-                        "damaged_quantity": p.damaged_quantity,
+                        "damaged_quantity": p.damaged_quantity or 0,
                         "purchase_price": p.purchase_price,
+                        "transportation_cost": getattr(p, "transportation_cost", 0.0) or 0.0,
+                        "effective_cost": round(get_eff_cost(p), 2),
                         "selling_price": p.selling_price,
-                        "total_cost": round(p.stock_quantity * p.purchase_price, 2),
-                        "total_retail": round(p.stock_quantity * p.selling_price, 2),
-                        "damaged_value": round(p.damaged_quantity * p.purchase_price, 2),
-                        "margin_percent": round(((p.selling_price - p.purchase_price) / p.selling_price) * 100, 1) if p.selling_price > 0 else 0
+                        "total_cost": round(p.stock_quantity * get_eff_cost(p), 2),
+                        "total_retail": round(p.stock_quantity * float(p.selling_price or 0.0), 2),
+                        "damaged_value": round((p.damaged_quantity or 0) * get_eff_cost(p), 2),
+                        "margin_percent": round(((p.selling_price - get_eff_cost(p)) / p.selling_price) * 100, 1) if p.selling_price > 0 else 0,
+                        "units_sold": prod_sales_map.get(p.id, {}).get("units_sold", 0),
+                        "revenue": round(prod_sales_map.get(p.id, {}).get("revenue", 0.0), 2),
+                        "gross_profit": round(prod_sales_map.get(p.id, {}).get("revenue", 0.0) - prod_sales_map.get(p.id, {}).get("cogs", 0.0), 2)
                     }
                     for p in uncat_prods
                 ]
@@ -498,6 +571,8 @@ class AIAdvisorService:
         selected_category_data = None
         if category_id:
             selected_category_data = next((c for c in category_summaries if c["category_id"] == category_id), None)
+
+        grand_overall_margin = round((grand_gross_profit / grand_revenue * 100), 1) if grand_revenue > 0 else 0.0
 
         grand_totals_dict = {
             "total_skus": grand_total_skus,
@@ -510,7 +585,11 @@ class AIAdvisorService:
             "total_retail_value": round(grand_retail_value, 2),
             "total_retail_valuation": round(grand_retail_value, 2),
             "total_damaged_valuation": round(grand_damaged_val, 2),
-            "total_damaged_capital": round(grand_damaged_val, 2)
+            "total_damaged_capital": round(grand_damaged_val, 2),
+            "total_units_sold": grand_units_sold,
+            "total_revenue": round(grand_revenue, 2),
+            "total_gross_profit": round(grand_gross_profit, 2),
+            "overall_margin_percent": grand_overall_margin
         }
 
         return {

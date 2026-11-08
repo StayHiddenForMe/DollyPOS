@@ -31,7 +31,7 @@ class GoogleDriveService:
         return client_id, client_secret
 
     @staticmethod
-    def get_authorization_url(db: Session, redirect_uri: str = "http://localhost:8000/api/v1/google-drive/callback") -> str:
+    def get_authorization_url(db: Session, redirect_uri: str = "http://localhost:8001/api/v1/google-drive/callback") -> str:
         """Generates Google OAuth 2.0 authorization URL for desktop app flow."""
         st = db.query(StoreSettings).first()
         client_id, _ = GoogleDriveService._get_client_credentials(st)
@@ -52,7 +52,7 @@ class GoogleDriveService:
     def exchange_code_for_tokens(
         db: Session, 
         code: str, 
-        redirect_uri: str = "http://localhost:8000/api/v1/google-drive/callback"
+        redirect_uri: str = "http://localhost:8001/api/v1/google-drive/callback"
     ) -> Dict[str, Any]:
         """Exchanges authorization code for tokens, retrieves user email, and initializes backup folder."""
         st = db.query(StoreSettings).first()

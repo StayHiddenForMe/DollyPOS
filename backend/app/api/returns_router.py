@@ -16,6 +16,7 @@ from app.schemas.return_schema import ReturnOrderCreate, ReturnOrderOut
 from app.core.audit import log_action
 from app.api.billing_router import generate_bill_number
 from app.services.cloud_sync_service import trigger_instant_cloud_sync
+from app.services.inventory_ledger_service import inventory_ledger_service
 
 router = APIRouter(prefix="/returns", tags=["Returns & Exchanges Engine"])
 
@@ -77,6 +78,10 @@ def process_exchange_order(
 
     for item in req.returned_items:
         prod_id = item.get("product_id")
+        if not prod_id and item.get("barcode"):
+            p_match = db.query(Product).filter(Product.barcode == item.get("barcode")).first()
+            if p_match:
+                prod_id = p_match.id
         qty = item.get("quantity", 1)
         is_def = item.get("is_defective", False)
 
@@ -106,14 +111,41 @@ def process_exchange_order(
         )
         db.add(ret_item)
 
-        # Restock / Defective pool
+        # Restock / Defective pool with audit ledger
         if prod_id:
             prod = db.query(Product).filter(Product.id == prod_id).first()
             if prod:
+                # Find original cost from invoice if available
+                cost_found = None
+                if req.invoice_id:
+                    orig_item = db.query(InvoiceItem).filter(
+                        InvoiceItem.invoice_id == req.invoice_id,
+                        (InvoiceItem.product_id == prod.id) | (InvoiceItem.barcode == prod.barcode)
+                    ).first()
+                    if orig_item and orig_item.cost_price is not None:
+                        cost_found = orig_item.cost_price
+
                 if is_def:
-                    prod.damaged_quantity += qty
+                    inventory_ledger_service.record_defective_return_quarantine(
+                        db=db,
+                        product=prod,
+                        quantity=qty,
+                        invoiced_cost=cost_found,
+                        return_id=return_order.id,
+                        return_number=ret_number,
+                        reason=req.reason,
+                        user_id=current_user.id
+                    )
                 else:
-                    prod.stock_quantity += qty
+                    inventory_ledger_service.record_return_restock(
+                        db=db,
+                        product=prod,
+                        quantity=qty,
+                        invoiced_cost=cost_found,
+                        return_id=return_order.id,
+                        return_number=ret_number,
+                        user_id=current_user.id
+                    )
 
     # 2. If new replacement items chosen, generate Exchange Invoice
     new_bill_number = None
@@ -150,7 +182,14 @@ def process_exchange_order(
         for ex_item in req.exchange_items:
             p = db.query(Product).filter(Product.id == ex_item.product_id).first()
             if p:
-                p.stock_quantity = max(0, p.stock_quantity - ex_item.quantity)
+                cost_snap, mov = inventory_ledger_service.record_sale_deduction(
+                    db=db,
+                    product=p,
+                    quantity=ex_item.quantity,
+                    invoice_id=exchange_invoice.id,
+                    bill_number=exchange_invoice.bill_number,
+                    user_id=current_user.id
+                )
                 cgst_pct = getattr(p, 'cgst_percent', 0.0) or (p.gst_percent / 2.0 if p.gst_percent else 0.0)
                 sgst_pct = getattr(p, 'sgst_percent', 0.0) or (p.gst_percent / 2.0 if p.gst_percent else 0.0)
                 tax_pct = getattr(p, 'gst_percent', 0.0) or (cgst_pct + sgst_pct)

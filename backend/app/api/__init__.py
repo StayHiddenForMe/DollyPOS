@@ -20,6 +20,7 @@ from app.api.procurement_router import router as procurement_router
 from app.api.google_auth_router import router as google_auth_router
 from app.api.mobile_router import router as mobile_router
 from app.api.cloud_sync_router import router as cloud_sync_router
+from app.api.bi_router import router as bi_router
 
 api_router = APIRouter()
 api_router.include_router(auth_router)
@@ -33,6 +34,7 @@ api_router.include_router(returns_router)
 api_router.include_router(expense_router)
 api_router.include_router(dashboard_router)
 api_router.include_router(reports_router)
+api_router.include_router(bi_router)
 api_router.include_router(settings_router)
 api_router.include_router(backup_router)
 api_router.include_router(ai_router)

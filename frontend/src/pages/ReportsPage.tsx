@@ -31,7 +31,7 @@ import {
 import { formatINR } from '../utils/formatters';
 
 export const ReportsPage: React.FC = () => {
-  const [activeTab, setActiveTab] = useState<'FINANCIAL' | 'YOY' | 'CATEGORY_BOOM' | 'CALENDAR'>('FINANCIAL');
+  const [activeTab, setActiveTab] = useState<'FINANCIAL' | 'CALENDAR'>('FINANCIAL');
 
   // Financial P&L Period State
   const [period, setPeriod] = useState<'daily' | 'weekly' | 'monthly' | 'yearly' | 'custom'>('monthly');
@@ -51,11 +51,6 @@ export const ReportsPage: React.FC = () => {
   // Export Filters State
   const [salesExportPeriod, setSalesExportPeriod] = useState<string>('monthly');
   const [invExportCategory, setInvExportCategory] = useState<string>('');
-
-  // YoY Comparison State
-  const [yoyQuery, setYoyQuery] = useState<string>('Raincoat');
-  const [yoyData, setYoyData] = useState<any | null>(null);
-  const [loadingYoy, setLoadingYoy] = useState<boolean>(false);
 
   // Category Boom State
   const [categoryBoomData, setCategoryBoomData] = useState<any[]>([]);
@@ -81,10 +76,6 @@ export const ReportsPage: React.FC = () => {
   useEffect(() => {
     if (activeTab === 'FINANCIAL') {
       fetchReport();
-    } else if (activeTab === 'YOY') {
-      fetchYoyData(yoyQuery);
-    } else if (activeTab === 'CATEGORY_BOOM') {
-      fetchCategoryBoom();
     } else if (activeTab === 'CALENDAR') {
       fetchCalendarData(selectedCalendarYear);
     }
@@ -115,18 +106,6 @@ export const ReportsPage: React.FC = () => {
     }
   };
 
-  const fetchYoyData = async (queryText: string) => {
-    if (!queryText.trim()) return;
-    setLoadingYoy(true);
-    try {
-      const res = await api.get(`/reports/yoy-comparison?query=${encodeURIComponent(queryText.trim())}`);
-      setYoyData(res.data);
-    } catch (e) {
-      console.error('Failed to fetch YoY data', e);
-    } finally {
-      setLoadingYoy(false);
-    }
-  };
 
   const fetchCategoryBoom = async (mode = boomMode) => {
     setLoadingBoom(true);
@@ -259,8 +238,6 @@ export const ReportsPage: React.FC = () => {
         <div className="flex items-center space-x-1.5 bg-white dark:bg-slate-900 p-1.5 rounded-2xl border border-slate-200 dark:border-slate-800 text-xs font-bold shadow-xs">
           {[
             { id: 'FINANCIAL', label: '📊 Financial P&L', icon: DollarSign },
-            { id: 'YOY', label: '📈 YoY Sales Comparison', icon: TrendingUp },
-            { id: 'CATEGORY_BOOM', label: '🚀 Category Boom Radar', icon: Flame },
             { id: 'CALENDAR', label: '🪔 Festival Event Calendar', icon: CalendarDays },
           ].map((tab) => (
             <button
@@ -288,8 +265,8 @@ export const ReportsPage: React.FC = () => {
               {[
                 { id: 'daily', label: '⚡ Today' },
                 { id: 'weekly', label: '📅 Last 7 Days' },
-                { id: 'monthly', label: '📆 This Month (Sep)' },
-                { id: 'yearly', label: '📊 This Year (2026)' },
+                { id: 'monthly', label: '📆 This Month' },
+                { id: 'yearly', label: '📊 This Year' },
                 { id: 'custom', label: '🎯 Custom Range' },
               ].map((p) => (
                 <button
@@ -411,7 +388,9 @@ export const ReportsPage: React.FC = () => {
                 {formatINR(report?.total_cogs ?? 0)}
               </div>
               <span className="text-[10px] text-slate-400 block truncate">
-                Wholesale Cost of Sold Items
+                {(report?.returned_cogs ?? 0) > 0
+                  ? `Net (Gross ${formatINR(report?.gross_cogs ?? 0)} − Restocked ${formatINR(report?.returned_cogs ?? 0)})`
+                  : 'Wholesale Cost of Sold Items'}
               </span>
             </div>
 
@@ -454,7 +433,7 @@ export const ReportsPage: React.FC = () => {
               <span>−</span>
               <span>Cash Refunds ({formatINR(report?.cash_refunds ?? 0)})</span>
               <span>−</span>
-              <span>COGS ({formatINR(report?.total_cogs ?? 0)})</span>
+              <span>Net COGS ({formatINR(report?.total_cogs ?? 0)})</span>
               <span>−</span>
               <span>Expenses ({formatINR(report?.expenses_total ?? 0)})</span>
               <span>=</span>
@@ -529,365 +508,7 @@ export const ReportsPage: React.FC = () => {
           </div>
         </div>
       )}
-
-      {/* TAB 2: YEAR-OVER-YEAR (YoY) SALES COMPARISON */}
-      {activeTab === 'YOY' && (
-        <div className="flex-1 bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-xs p-4 flex flex-col space-y-4 overflow-hidden">
-          {/* Search Header */}
-          <div className="flex items-center justify-between">
-            <div>
-              <h2 className="font-bold text-sm text-slate-800 dark:text-white flex items-center gap-2">
-                <TrendingUp className="w-4 h-4 text-pink-500" />
-                Product & Season Year-over-Year (YoY) Comparison Engine
-              </h2>
-              <p className="text-xs text-slate-500">
-                Compare sales of Raincoats, Holi outfits, Kurta sets, Toys or any item across 2026, 2025, and historical years.
-              </p>
-            </div>
-
-            {/* Quick Keyword Pills */}
-            <div className="flex items-center space-x-1.5 text-xs">
-              <span className="font-bold text-slate-400 text-[11px]">Quick Compare:</span>
-              {['Raincoat', 'Holi', 'Kurta', 'Frock', 'Toy', 'Shoes', 'Diwali'].map((kw) => (
-                <button
-                  key={kw}
-                  onClick={() => { setYoyQuery(kw); fetchYoyData(kw); }}
-                  className="px-2.5 py-1 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-pink-50 hover:text-pink-600 font-semibold text-[11px] transition-colors"
-                >
-                  {kw}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          {/* Search Bar */}
-          <form
-            onSubmit={(e) => { e.preventDefault(); fetchYoyData(yoyQuery); }}
-            className="flex items-center gap-2"
-          >
-            <div className="relative flex-1 text-xs">
-              <Search className="w-4 h-4 absolute left-3 top-2.5 text-slate-400" />
-              <input
-                type="text"
-                value={yoyQuery}
-                onChange={(e) => setYoyQuery(e.target.value)}
-                placeholder="Search any product or seasonal keyword (e.g. Raincoat, Winter Jacket, Lehengas)..."
-                className="w-full pl-9 pr-3 py-2 bg-slate-50 dark:bg-slate-800 border rounded-xl font-mono focus:outline-none focus:border-pink-500 font-bold"
-              />
-            </div>
-            <button
-              type="submit"
-              disabled={loadingYoy}
-              className="px-5 py-2 bg-pink-600 hover:bg-pink-500 text-white font-bold rounded-xl text-xs shadow-md shadow-pink-600/30 transition-all active:scale-95"
-            >
-              {loadingYoy ? 'Comparing...' : 'Compare YoY'}
-            </button>
-          </form>
-
-          {/* YoY Results Display */}
-          {yoyData && (
-            <div className="flex-1 overflow-y-auto space-y-4 text-xs">
-              {/* Year Cards Comparison */}
-              <div className="grid grid-cols-4 gap-3">
-                <div className="p-4 rounded-2xl border-2 border-pink-500 bg-pink-50/40 dark:bg-pink-950/20 shadow-xs">
-                  <span className="text-[11px] font-black uppercase tracking-wider text-pink-600 block">
-                    This Year ({yoyData.this_year.year})
-                  </span>
-                  <div className="text-2xl font-black font-mono text-slate-900 dark:text-white mt-1">
-                    {formatINR(yoyData.this_year.revenue)}
-                  </div>
-                  <span className="text-xs font-bold text-pink-700 dark:text-pink-300 mt-1 block">
-                    {yoyData.this_year.units_sold} Units Sold ({yoyData.this_year.bill_count} Bills)
-                  </span>
-                </div>
-
-                <div className="p-4 rounded-2xl border bg-slate-50 dark:bg-slate-800/60 shadow-xs">
-                  <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400 block">
-                    Last Year ({yoyData.last_year.year})
-                  </span>
-                  <div className="text-2xl font-black font-mono text-slate-700 dark:text-slate-200 mt-1">
-                    {formatINR(yoyData.last_year.revenue)}
-                  </div>
-                  <span className="text-xs text-slate-500 mt-1 block">
-                    {yoyData.last_year.units_sold} Units Sold ({yoyData.last_year.bill_count} Bills)
-                  </span>
-                </div>
-
-                <div className="p-4 rounded-2xl border bg-slate-50 dark:bg-slate-800/60 shadow-xs">
-                  <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400 block">
-                    2 Years Ago ({yoyData.two_years_ago.year})
-                  </span>
-                  <div className="text-2xl font-black font-mono text-slate-700 dark:text-slate-200 mt-1">
-                    {formatINR(yoyData.two_years_ago.revenue)}
-                  </div>
-                  <span className="text-xs text-slate-500 mt-1 block">
-                    {yoyData.two_years_ago.units_sold} Units Sold
-                  </span>
-                </div>
-
-                <div className="p-4 rounded-2xl bg-gradient-to-tr from-emerald-600 to-teal-600 text-white shadow-md flex flex-col justify-between">
-                  <span className="text-[11px] font-bold uppercase tracking-wider text-emerald-100">
-                    YoY Growth Velocity
-                  </span>
-                  <div className="text-2xl font-black font-mono">
-                    {yoyData.yoy_growth_revenue_percent >= 0 ? `+${yoyData.yoy_growth_revenue_percent}%` : `${yoyData.yoy_growth_revenue_percent}%`} 🚀
-                  </div>
-                  <span className="text-[11px] text-emerald-100 font-bold">
-                    Units Growth: {yoyData.yoy_growth_units_percent >= 0 ? `+${yoyData.yoy_growth_units_percent}%` : `${yoyData.yoy_growth_units_percent}%`}
-                  </span>
-                </div>
-              </div>
-
-              {/* Monthly Trend Bars */}
-              <div className="bg-slate-50 dark:bg-slate-800/40 p-4 rounded-2xl border">
-                <h3 className="font-bold text-xs uppercase tracking-wider text-slate-400 mb-3">
-                  Historical Monthly Velocity Breakdown (Past 12 Months)
-                </h3>
-                <div className="space-y-2">
-                  {yoyData.monthly_trend?.length === 0 ? (
-                    <div className="text-slate-400 py-6 text-center">No sales history found for keyword '{yoyQuery}'</div>
-                  ) : (
-                    yoyData.monthly_trend.map((m: any, i: number) => (
-                      <div key={i} className="flex items-center justify-between text-xs">
-                        <span className="w-20 font-mono font-bold text-slate-600 dark:text-slate-300">{m.month}</span>
-                        <div className="flex-1 mx-4 h-3 bg-slate-200 dark:bg-slate-700 rounded-full overflow-hidden">
-                          <div 
-                            className="h-full bg-pink-500 rounded-full transition-all"
-                            style={{ width: `${Math.min(100, (m.revenue / Math.max(1, yoyData.this_year.revenue)) * 100)}%` }}
-                          />
-                        </div>
-                        <span className="w-24 text-right font-bold text-slate-700 dark:text-slate-200">{m.units} pcs</span>
-                        <span className="w-28 text-right font-mono font-black text-pink-600">{formatINR(m.revenue)}</span>
-                      </div>
-                    ))
-                  )}
-                </div>
-              </div>
-
-              {/* Size-by-Size Breakdown & Live Stock Matrix */}
-              {yoyData.size_breakdown?.length > 0 && (
-                <div className="bg-white dark:bg-slate-900 p-4 rounded-2xl border border-slate-200 dark:border-slate-800 space-y-4">
-                  <div className="flex items-center justify-between">
-                    <div>
-                      <h3 className="font-bold text-xs uppercase tracking-wider text-slate-700 dark:text-slate-200 flex items-center gap-1.5">
-                        <ShoppingBag className="w-4 h-4 text-pink-500" />
-                        Size-by-Size Velocity & Stock Breakdown
-                      </h3>
-                      <p className="text-[11px] text-slate-400">
-                        Tracks exact units sold vs remaining inventory and defective pieces per size (S, M, L, XL...).
-                      </p>
-                    </div>
-
-                    <div className="flex items-center space-x-2 text-xs">
-                      <span className="font-bold text-emerald-600 bg-emerald-50 dark:bg-emerald-950/40 px-2.5 py-1 rounded-xl">
-                        ✓ In Stock: {yoyData.inventory_summary?.total_in_stock || 0} pcs
-                      </span>
-                      {yoyData.inventory_summary?.total_damaged_stock > 0 && (
-                        <span className="font-bold text-rose-600 bg-rose-50 dark:bg-rose-950/40 px-2.5 py-1 rounded-xl">
-                          ⚠ Defective: {yoyData.inventory_summary.total_damaged_stock} pcs
-                        </span>
-                      )}
-                      <span className="font-bold text-pink-600 bg-pink-50 dark:bg-pink-950/40 px-2.5 py-1 rounded-xl">
-                        ★ Sold: {yoyData.inventory_summary?.total_sold_all_time || 0} pcs
-                      </span>
-                    </div>
-                  </div>
-
-                  {/* AI Smart Advice Banner */}
-                  {yoyData.inventory_summary?.smart_advice && (
-                    <div className="p-3 bg-gradient-to-r from-amber-50 to-orange-50 dark:from-amber-950/30 dark:to-orange-950/30 rounded-xl border border-amber-200 dark:border-amber-900/50 text-xs text-amber-900 dark:text-amber-200 flex items-center gap-2">
-                      <span className="text-base">💡</span>
-                      <span className="font-semibold">{yoyData.inventory_summary.smart_advice}</span>
-                    </div>
-                  )}
-
-                  {/* Itemized Product Name & Variant Table */}
-                  {yoyData.product_breakdown?.length > 0 && (
-                    <div className="space-y-2">
-                      <h4 className="font-bold text-xs text-slate-700 dark:text-slate-300 flex items-center justify-between">
-                        <span>Itemized Products & Variants ({yoyData.product_breakdown.length} items found)</span>
-                        <span className="text-[11px] text-slate-400 font-normal">Shows exact Product Name, Barcode, Size, Sold vs Leftover Stock</span>
-                      </h4>
-
-                      <div className="overflow-x-auto max-h-72 overflow-y-auto border border-slate-200 dark:border-slate-800 rounded-xl">
-                        <table className="w-full text-left text-xs border-collapse">
-                          <thead className="bg-slate-50 dark:bg-slate-800/80 text-[10px] font-bold text-slate-400 uppercase sticky top-0 z-10 border-b">
-                            <tr>
-                              <th className="py-2 px-3">Product Name & Category</th>
-                              <th className="py-2 px-2 text-center">Barcode</th>
-                              <th className="py-2 px-2 text-center">Size</th>
-                              <th className="py-2 px-2 text-center">Color</th>
-                              <th className="py-2 px-2 text-right text-emerald-600 font-bold">Sold</th>
-                              <th className="py-2 px-2 text-right text-amber-600 font-bold">In Stock</th>
-                              <th className="py-2 px-2 text-right text-rose-600 font-bold">Defective</th>
-                              <th className="py-2 px-2 text-right">Total Brought</th>
-                              <th className="py-2 px-2 text-right font-mono">Revenue (₹)</th>
-                              <th className="py-2 px-2 text-center">Sell %</th>
-                              <th className="py-2 px-2 text-center">Status</th>
-                            </tr>
-                          </thead>
-                          <tbody className="divide-y divide-slate-100 dark:divide-slate-800 font-medium">
-                            {yoyData.product_breakdown.map((p: any, idx: number) => (
-                              <tr key={idx} className="hover:bg-slate-50 dark:hover:bg-slate-800/40 transition-colors">
-                                <td className="py-2 px-3">
-                                  <span className="font-bold text-slate-800 dark:text-white block">{p.name}</span>
-                                  <span className="text-[10px] text-slate-400">{p.category_name || 'General Category'}</span>
-                                </td>
-                                <td className="py-2 px-2 text-center font-mono text-[11px] text-slate-500">
-                                  {p.barcode}
-                                </td>
-                                <td className="py-2 px-2 text-center">
-                                  <span className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 font-mono font-bold text-[11px]">
-                                    {p.size}
-                                  </span>
-                                </td>
-                                <td className="py-2 px-2 text-center text-slate-500 text-[11px]">
-                                  {p.color}
-                                </td>
-                                <td className="py-2 px-2 text-right font-bold text-emerald-600 font-mono">
-                                  {p.sold_units} pcs
-                                </td>
-                                <td className="py-2 px-2 text-right font-bold text-amber-600 font-mono">
-                                  {p.in_stock} pcs
-                                </td>
-                                <td className="py-2 px-2 text-right font-bold font-mono">
-                                  {p.damaged_quantity > 0 ? (
-                                    <span className="text-rose-600 font-bold bg-rose-50 dark:bg-rose-950/40 px-1.5 py-0.5 rounded">
-                                      {p.damaged_quantity} pcs
-                                    </span>
-                                  ) : (
-                                    <span className="text-slate-300 dark:text-slate-600">0</span>
-                                  )}
-                                </td>
-                                <td className="py-2 px-2 text-right font-mono font-semibold text-slate-600 dark:text-slate-300">
-                                  {p.total_brought} pcs
-                                </td>
-                                <td className="py-2 px-2 text-right font-mono font-bold text-pink-600">
-                                  {formatINR(p.sold_revenue)}
-                                </td>
-                                <td className="py-2 px-2 text-center font-mono font-bold text-[11px]">
-                                  {p.sell_through_percent}%
-                                </td>
-                                <td className="py-2 px-2 text-center">
-                                  <span className={`px-2 py-0.5 rounded-full text-[9px] font-bold whitespace-nowrap ${
-                                    p.status.includes('Best') 
-                                      ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300' 
-                                      : (p.status.includes('Steady') ? 'bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300' : 'bg-rose-100 text-rose-800 dark:bg-rose-950/60 dark:text-rose-300')
-                                  }`}>
-                                    {p.status}
-                                  </span>
-                                </td>
-                              </tr>
-                            ))}
-                          </tbody>
-                        </table>
-                      </div>
-                    </div>
-                  )}
-                </div>
-              )}
-            </div>
-          )}
-        </div>
-      )}
-
-      {/* TAB 3: CATEGORY BOOM & MOMENTUM RADAR */}
-      {activeTab === 'CATEGORY_BOOM' && (
-        <div className="flex-1 bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-xs p-4 flex flex-col space-y-3 overflow-hidden">
-          <div className="flex items-center justify-between">
-            <div>
-              <h2 className="font-bold text-sm text-slate-800 dark:text-white flex items-center gap-2">
-                <Flame className="w-4 h-4 text-orange-500" />
-                Category Growth & Surge Momentum Radar
-              </h2>
-              <p className="text-xs text-slate-500">
-                Identifies which retail categories are surging this month compared to previous periods for optimal stocking.
-              </p>
-            </div>
-            <div className="flex items-center space-x-2">
-              <div className="flex items-center space-x-1 bg-slate-100 dark:bg-slate-800 p-1 rounded-xl text-xs">
-                <button
-                  onClick={() => { setBoomMode('rolling_30'); fetchCategoryBoom('rolling_30'); }}
-                  className={`px-3 py-1 rounded-lg font-bold transition-all text-xs ${boomMode === 'rolling_30' ? 'bg-pink-600 text-white shadow-xs' : 'text-slate-600 dark:text-slate-400 hover:text-slate-900'}`}
-                >
-                  ⚡ Recent 30 Days (Rolling Momentum)
-                </button>
-                <button
-                  onClick={() => { setBoomMode('calendar_mtd'); fetchCategoryBoom('calendar_mtd'); }}
-                  className={`px-3 py-1 rounded-lg font-bold transition-all text-xs ${boomMode === 'calendar_mtd' ? 'bg-pink-600 text-white shadow-xs' : 'text-slate-600 dark:text-slate-400 hover:text-slate-900'}`}
-                >
-                  📆 Month-to-Date (MTD Like-for-Like)
-                </button>
-              </div>
-              <button
-                onClick={() => fetchCategoryBoom(boomMode)}
-                className="px-3 py-1.5 border rounded-xl text-xs font-bold hover:bg-slate-50 dark:hover:bg-slate-800"
-              >
-                Refresh Momentum
-              </button>
-            </div>
-          </div>
-
-          <div className="flex-1 overflow-y-auto">
-            <table className="w-full text-left border-collapse text-xs">
-              <thead className="bg-slate-50 dark:bg-slate-800 text-[10px] font-bold text-slate-400 uppercase sticky top-0">
-                <tr>
-                  <th className="py-2.5 px-3">Category Name</th>
-                  <th className="py-2.5 px-3 text-right">
-                    {boomMode === 'rolling_30' ? 'Recent 30 Days Revenue' : 'This Month (MTD) Revenue'}
-                  </th>
-                  <th className="py-2.5 px-3 text-center">Units Sold</th>
-                  <th className="py-2.5 px-3 text-right">
-                    {boomMode === 'rolling_30' ? 'Prior 30 Days Revenue' : 'Last Month (Same Period)'}
-                  </th>
-                  <th className="py-2.5 px-3 text-center">Growth Rate (%)</th>
-                  <th className="py-2.5 px-3 text-center">Momentum Status</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                {loadingBoom ? (
-                  <tr><td colSpan={6} className="text-center py-12 text-slate-400">Analyzing category momentum...</td></tr>
-                ) : categoryBoomData.length === 0 ? (
-                  <tr>
-                    <td colSpan={6} className="text-center py-12 text-slate-400">
-                      <p className="font-semibold text-xs text-slate-500 dark:text-slate-400">No active category sales recorded for this period.</p>
-                      <p className="text-[11px] text-slate-400 mt-1">Start selling items to see live surge & boom momentum rankings!</p>
-                    </td>
-                  </tr>
-                ) : categoryBoomData.map((cat, idx) => (
-                  <tr key={idx} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
-                    <td className="py-3 px-3 font-bold text-slate-900 dark:text-white flex items-center gap-2">
-                      <span className="w-5 h-5 rounded-full bg-pink-100 text-pink-700 font-black text-[10px] flex items-center justify-center">
-                        #{idx + 1}
-                      </span>
-                      <span>{cat.category_name}</span>
-                    </td>
-                    <td className="py-3 px-3 text-right font-mono font-bold text-pink-600">{formatINR(cat.this_month_revenue)}</td>
-                    <td className="py-3 px-3 text-center font-mono font-semibold">{cat.this_month_units} pcs</td>
-                    <td className="py-3 px-3 text-right font-mono text-slate-500">{formatINR(cat.last_month_revenue)}</td>
-                    <td className="py-3 px-3 text-center font-mono font-black text-sm">
-                      <span className={cat.growth_percent >= 0 ? 'text-emerald-600' : 'text-rose-600'}>
-                        {cat.growth_percent >= 0 ? `+${cat.growth_percent}%` : `${cat.growth_percent}%`}
-                      </span>
-                    </td>
-                    <td className="py-3 px-3 text-center">
-                      <span className={`px-2.5 py-1 rounded-full text-[10px] font-black ${
-                        cat.momentum_status.includes('BOOM') ? 'bg-orange-100 text-orange-800 animate-pulse' :
-                        cat.momentum_status.includes('GROWTH') ? 'bg-emerald-100 text-emerald-800' :
-                        cat.momentum_status.includes('STEADY') ? 'bg-blue-100 text-blue-800' : 'bg-slate-100 text-slate-700'
-                      }`}>
-                        {cat.momentum_status}
-                      </span>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        </div>
-      )}
-
-      {/* TAB 4: PERPETUAL INDIAN FESTIVAL & SEASONAL CALENDAR */}
+      {/* TAB 2: PERPETUAL INDIAN FESTIVAL & SEASONAL CALENDAR */}
       {activeTab === 'CALENDAR' && (
         <div className="flex-1 bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-xs p-4 flex flex-col space-y-3 overflow-hidden">
           {/* Calendar Header with Year Selector */}

@@ -17,7 +17,7 @@ from app.models.settings import StoreSettings
 from app.models.invoice import Invoice, InvoiceItem, PaymentMode
 from app.models.expense import Expense
 from app.models.product import Product
-from app.models.category import Category
+from app.models.category import Category, Subcategory
 from app.models.customer import Customer
 from app.models.vendor import Vendor
 from app.models.return_order import ReturnOrder, ReturnType
@@ -107,10 +107,25 @@ def get_sales_report(
     returned_cogs = 0.0
     for r in refunds:
         for itm in r.items:
-            if itm.restocked and itm.product_id:
-                p_obj = db.query(Product).filter(Product.id == itm.product_id).first()
-                if p_obj and p_obj.purchase_price:
-                    returned_cogs += float(p_obj.purchase_price) * itm.quantity
+            if itm.restocked:
+                cost_found = None
+                if r.invoice_id:
+                    inv_item = db.query(InvoiceItem).filter(
+                        InvoiceItem.invoice_id == r.invoice_id,
+                        (InvoiceItem.product_id == itm.product_id) | (InvoiceItem.barcode == itm.barcode)
+                    ).first()
+                    if inv_item and inv_item.cost_price is not None:
+                        cost_found = float(inv_item.cost_price)
+                if cost_found is None:
+                    p_obj = None
+                    if itm.product_id:
+                        p_obj = db.query(Product).filter(Product.id == itm.product_id).first()
+                    elif itm.barcode:
+                        p_obj = db.query(Product).filter(Product.barcode == itm.barcode).first()
+                    if p_obj:
+                        cost_found = float(p_obj.purchase_price or 0.0) + float(getattr(p_obj, "transportation_cost", 0.0) or 0.0)
+                if cost_found is not None:
+                    returned_cogs += cost_found * itm.quantity
 
     net_cogs = max(0.0, total_cogs - returned_cogs)
 
@@ -144,7 +159,7 @@ def get_sales_report(
     # Dead stock & Slow moving (unsold in 365+ days / >1 Year)
     cutoff_dead = datetime.utcnow() - timedelta(days=365)
     dead_stock_totals = db.query(
-        func.sum(Product.stock_quantity * Product.purchase_price).label("trapped_capital"),
+        func.sum(Product.stock_quantity * (Product.purchase_price + func.coalesce(Product.transportation_cost, 0.0))).label("trapped_capital"),
         func.count(Product.id).label("total_count")
     ).filter(
         Product.is_active == True,
@@ -169,6 +184,7 @@ def get_sales_report(
         "net_sales": round(net_sales, 2),
         "total_cogs": round(net_cogs, 2),
         "gross_cogs": round(total_cogs, 2),
+        "returned_cogs": round(returned_cogs, 2),
         "gross_profit": round(gross_profit, 2),
         "gross_margin_percent": gross_margin_percent,
         "total_units_sold": total_units_sold,
@@ -196,44 +212,212 @@ def get_sales_report(
 
 @router.get("/yoy-comparison")
 def get_yoy_comparison(
-    query: str = Query("Raincoat", description="Search product name or keyword (e.g. Raincoat, Holi, Kurta, Frock)"),
+    query: str = Query("Raincoat", description="Search product name or keyword (e.g. Raincoat, Holi, Kurta, Frock, Boys Wear)"),
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
     """
-    Year-over-Year (YoY) Sales Comparison Engine:
-    Compares sales volume & revenue for any product keyword or seasonal category across 2026, 2025, 2024, etc.
+    Year-over-Year (YoY) Deep Analytics & Seasonality Comparison Engine:
+    Enterprise-grade analysis for any product keyword or category across multi-year history,
+    monthly seasonality with peak detection, attribute breakdown (sleeves, department),
+    subcategory growth & profitability matrix, and itemized product performance ranking.
     """
     clean_q = query.strip()
     ist_now = get_ist_now()
     current_year = ist_now.year
 
-    # Get all invoice items matching query
-    items = db.query(InvoiceItem, Invoice.created_at)\
-              .join(Invoice, Invoice.id == InvoiceItem.invoice_id)\
-              .filter(Invoice.is_cancelled == False)\
-              .filter(InvoiceItem.item_name.ilike(f"%{clean_q}%")).all()
+    # Helper function to detect sleeve style
+    def detect_sleeve(name: str, desc: str = "", tags: str = "") -> str:
+        text = f"{name} {desc} {tags}".lower()
+        if any(w in text for w in ["full sleeve", "full-sleeve", "fullsleeve", "full_sleeve", "full"]):
+            return "Full Sleeves"
+        elif any(w in text for w in ["half sleeve", "half-sleeve", "halfsleeve", "half_sleeve", "half"]):
+            return "Half Sleeves"
+        elif any(w in text for w in ["sleeveless", "without sleeve"]):
+            return "Sleeveless"
+        elif "3/4" in text or "three quarter" in text:
+            return "3/4th Sleeves"
+        return "Regular / Standard"
 
-    yearly_data = defaultdict(lambda: {"units_sold": 0, "revenue": 0.0, "bill_count": 0})
+    # Helper function to detect department / gender
+    def detect_dept(p: Optional[Product], name: str) -> str:
+        if p and p.gender:
+            g = p.gender.strip().lower()
+            if "boy" in g:
+                return "Boys Wear"
+            elif "girl" in g:
+                return "Girls Wear"
+            elif any(w in g for w in ["infant", "baby", "born"]):
+                return "Infant & Baby"
+            elif "unisex" in g:
+                return "Unisex"
+        text = name.lower()
+        if "boy" in text or "baba" in text:
+            return "Boys Wear"
+        elif "girl" in text or "frock" in text or "skirt" in text:
+            return "Girls Wear"
+        elif any(w in text for w in ["baby", "infant", "new born", "born"]):
+            return "Infant & Baby"
+        return "Unisex / General"
+
+    # 1. Fetch matching active products in inventory
+    matching_prods = db.query(Product).options(
+        joinedload(Product.category),
+        joinedload(Product.subcategory)
+    ).filter(
+        Product.is_active == True,
+        or_(
+            Product.name.ilike(f"%{clean_q}%"),
+            Product.brand.ilike(f"%{clean_q}%"),
+            Product.tags.ilike(f"%{clean_q}%"),
+            Product.category.has(Category.name.ilike(f"%{clean_q}%")),
+            Product.subcategory.has(Subcategory.name.ilike(f"%{clean_q}%"))
+        )
+    ).all()
+
+    matching_prod_ids = {p.id for p in matching_prods}
+    prod_lookup = {p.id: p for p in matching_prods}
+
+    # 2. Fetch invoice items matching product IDs or query string
+    if matching_prod_ids:
+        items_query = db.query(InvoiceItem, Invoice.created_at)\
+            .join(Invoice, Invoice.id == InvoiceItem.invoice_id)\
+            .filter(Invoice.is_cancelled == False)\
+            .filter(
+                or_(
+                    InvoiceItem.item_name.ilike(f"%{clean_q}%"),
+                    InvoiceItem.product_id.in_(matching_prod_ids)
+                )
+            ).all()
+    else:
+        items_query = db.query(InvoiceItem, Invoice.created_at)\
+            .join(Invoice, Invoice.id == InvoiceItem.invoice_id)\
+            .filter(Invoice.is_cancelled == False)\
+            .filter(InvoiceItem.item_name.ilike(f"%{clean_q}%")).all()
+
+    # If any invoice item has product_id not in prod_lookup, fetch it
+    missing_pids = {item.product_id for item, _ in items_query if item.product_id and item.product_id not in prod_lookup}
+    if missing_pids:
+        extra_prods = db.query(Product).options(
+            joinedload(Product.category),
+            joinedload(Product.subcategory)
+        ).filter(Product.id.in_(missing_pids)).all()
+        for ep in extra_prods:
+            prod_lookup[ep.id] = ep
+
+    # 3. Aggregations
+    yearly_data = defaultdict(lambda: {"units_sold": 0, "revenue": 0.0, "cogs": 0.0, "gross_profit": 0.0, "bill_count": 0})
     monthly_trend = defaultdict(lambda: {"units": 0, "revenue": 0.0})
 
-    for item, created_at in items:
+    MONTH_NAMES = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+    seasonality_months = {
+        i: {
+            "month_num": i,
+            "month_name": MONTH_NAMES[i - 1],
+            "units": 0,
+            "revenue": 0.0,
+            "top_product_name": "",
+            "top_product_units": 0,
+            "_prod_counts": defaultdict(int)
+        } for i in range(1, 13)
+    }
+
+    # Track subcategory sales
+    subcat_sales = defaultdict(lambda: {
+        "subcategory_name": "General",
+        "category_name": "",
+        "this_year_units": 0,
+        "this_year_revenue": 0.0,
+        "last_year_units": 0,
+        "last_year_revenue": 0.0,
+        "total_sold_units": 0,
+        "total_revenue": 0.0,
+        "total_cogs": 0.0,
+        "total_gross_profit": 0.0
+    })
+
+    # Track attribute sales
+    sleeve_map = defaultdict(lambda: {"units_sold": 0, "revenue": 0.0, "in_stock": 0})
+    dept_map = defaultdict(lambda: {"units_sold": 0, "revenue": 0.0, "in_stock": 0})
+
+    # Track product sales
+    prod_sales_map = defaultdict(lambda: {"sold_units": 0, "revenue": 0.0, "cogs": 0.0, "gross_profit": 0.0})
+
+    for item, created_at in items_query:
         ist_created = convert_utc_to_ist(created_at) if created_at else None
         if not ist_created:
             continue
         yr = ist_created.year
+        m_num = ist_created.month
         month_str = ist_created.strftime("%Y-%m")
+
+        p = prod_lookup.get(item.product_id)
+        unit_cost = item.cost_price if (item.cost_price and item.cost_price > 0) else ((p.purchase_price or 0.0) + (getattr(p, 'transportation_cost', 0.0) or 0.0) if p else 0.0)
+        cogs = unit_cost * item.quantity
+        gp = item.total_price - cogs
+
         yearly_data[yr]["units_sold"] += item.quantity
         yearly_data[yr]["revenue"] += item.total_price
+        yearly_data[yr]["cogs"] += cogs
+        yearly_data[yr]["gross_profit"] += gp
         yearly_data[yr]["bill_count"] += 1
+
+        seasonality_months[m_num]["units"] += item.quantity
+        seasonality_months[m_num]["revenue"] += item.total_price
+        seasonality_months[m_num]["_prod_counts"][item.item_name] += item.quantity
+
         monthly_trend[month_str]["units"] += item.quantity
         monthly_trend[month_str]["revenue"] += item.total_price
+
+        # Attributes
+        slv = detect_sleeve(item.item_name, getattr(p, "description", "") or "", getattr(p, "tags", "") or "")
+        dpt = detect_dept(p, item.item_name)
+        sleeve_map[slv]["units_sold"] += item.quantity
+        sleeve_map[slv]["revenue"] += item.total_price
+        dept_map[dpt]["units_sold"] += item.quantity
+        dept_map[dpt]["revenue"] += item.total_price
+
+        # Subcategory
+        subcat_key = p.subcategory.name if (p and p.subcategory) else ("Uncategorized" if not (p and p.category) else f"{p.category.name} - General")
+        cat_key = p.category.name if (p and p.category) else ""
+        subcat_entry = subcat_sales[subcat_key]
+        subcat_entry["subcategory_name"] = subcat_key
+        subcat_entry["category_name"] = cat_key
+        subcat_entry["total_sold_units"] += item.quantity
+        subcat_entry["total_revenue"] += item.total_price
+        subcat_entry["total_cogs"] += cogs
+        subcat_entry["total_gross_profit"] += gp
+        if yr == current_year:
+            subcat_entry["this_year_units"] += item.quantity
+            subcat_entry["this_year_revenue"] += item.total_price
+        elif yr == current_year - 1:
+            subcat_entry["last_year_units"] += item.quantity
+            subcat_entry["last_year_revenue"] += item.total_price
+
+        # Product sales
+        if item.product_id:
+            prod_sales_map[item.product_id]["sold_units"] += item.quantity
+            prod_sales_map[item.product_id]["revenue"] += item.total_price
+            prod_sales_map[item.product_id]["cogs"] += cogs
+            prod_sales_map[item.product_id]["gross_profit"] += gp
+
+    # Complete seasonality top product per month
+    for m_num, m_val in seasonality_months.items():
+        if m_val["_prod_counts"]:
+            top_n, top_q = max(m_val["_prod_counts"].items(), key=lambda x: x[1])
+            m_val["top_product_name"] = top_n
+            m_val["top_product_units"] = top_q
+        del m_val["_prod_counts"]
+
+    seasonality_list = list(seasonality_months.values())
+    peak_month_obj = max(seasonality_list, key=lambda x: x["units"])
+    lowest_month_obj = min(seasonality_list, key=lambda x: x["units"])
 
     this_year_stats = yearly_data[current_year]
     last_year_stats = yearly_data[current_year - 1]
     two_years_ago_stats = yearly_data[current_year - 2]
 
-    # Calculate growth %
+    # Calculate YoY growth %
     if last_year_stats["revenue"] > 0:
         yoy_growth_revenue = round(((this_year_stats["revenue"] - last_year_stats["revenue"]) / last_year_stats["revenue"]) * 100, 1)
         yoy_growth_units = round(((this_year_stats["units_sold"] - last_year_stats["units_sold"]) / last_year_stats["units_sold"]) * 100, 1)
@@ -243,27 +427,71 @@ def get_yoy_comparison(
 
     sorted_monthly = [{"month": k, "units": v["units"], "revenue": round(v["revenue"], 2)} for k, v in sorted(monthly_trend.items())][-12:]
 
-    # Get current active products in inventory matching query
-    matching_prods = db.query(Product).options(joinedload(Product.category)).filter(
-        Product.is_active == True,
-        or_(Product.name.ilike(f"%{clean_q}%"), Product.category.has(Category.name.ilike(f"%{clean_q}%")))
-    ).all()
-
+    # Inventory summary for matching products
     total_remaining_stock = sum(p.stock_quantity for p in matching_prods)
     total_damaged_stock = sum(p.damaged_quantity or 0 for p in matching_prods)
-    total_stock_value = sum(p.stock_quantity * (p.purchase_price or 0.0) for p in matching_prods)
+    total_stock_value = sum(p.stock_quantity * ((p.purchase_price or 0.0) + (getattr(p, 'transportation_cost', 0.0) or 0.0)) for p in matching_prods)
 
-    # 1. Product-level Breakdown (Itemized by Product Name & Variant)
-    prod_sales_map = defaultdict(lambda: {"sold_units": 0, "revenue": 0.0})
-    for item, _ in items:
-        if item.product_id:
-            prod_sales_map[item.product_id]["sold_units"] += item.quantity
-            prod_sales_map[item.product_id]["revenue"] += item.total_price
+    # Stock by attributes & subcategories
+    subcat_stock = defaultdict(lambda: {"in_stock_units": 0, "landed_stock_value": 0.0})
+    for p in matching_prods:
+        slv = detect_sleeve(p.name, p.description or "", p.tags or "")
+        dpt = detect_dept(p, p.name)
+        sleeve_map[slv]["in_stock"] += p.stock_quantity
+        dept_map[dpt]["in_stock"] += p.stock_quantity
 
+        subcat_key = p.subcategory.name if p.subcategory else ("Uncategorized" if not p.category else f"{p.category.name} - General")
+        landed_unit = (p.purchase_price or 0.0) + (getattr(p, 'transportation_cost', 0.0) or 0.0)
+        subcat_stock[subcat_key]["in_stock_units"] += p.stock_quantity
+        subcat_stock[subcat_key]["landed_stock_value"] += (p.stock_quantity * landed_unit)
+
+    # Subcategory breakdown list
+    all_subcat_keys = set(list(subcat_sales.keys()) + list(subcat_stock.keys()))
+    subcategories_breakdown = []
+    for sk in all_subcat_keys:
+        s_data = subcat_sales[sk]
+        st_data = subcat_stock[sk]
+        ty_u = s_data["this_year_units"]
+        ly_u = s_data["last_year_units"]
+        growth_u = round(((ty_u - ly_u) / ly_u) * 100, 1) if ly_u > 0 else (100.0 if ty_u > 0 else 0.0)
+        tot_rev = s_data["total_revenue"]
+        tot_gp = s_data["total_gross_profit"]
+        margin_pct = round((tot_gp / max(0.01, tot_rev)) * 100, 1) if tot_rev > 0 else 0.0
+
+        if growth_u >= 25 and ty_u >= 10:
+            badge = "🔥 High Growth"
+        elif growth_u >= 0 and ty_u > 0:
+            badge = "⚡ Steady Performer"
+        elif ly_u > 0 and growth_u < 0:
+            badge = "📉 Slowing Down"
+        else:
+            badge = "💤 Low Volume / Emerging"
+
+        subcategories_breakdown.append({
+            "subcategory_name": sk,
+            "category_name": s_data["category_name"],
+            "this_year_units": ty_u,
+            "this_year_revenue": round(s_data["this_year_revenue"], 2),
+            "last_year_units": ly_u,
+            "last_year_revenue": round(s_data["last_year_revenue"], 2),
+            "growth_units_percent": growth_u,
+            "total_sold_units": s_data["total_sold_units"],
+            "total_revenue": round(tot_rev, 2),
+            "total_gross_profit": round(tot_gp, 2),
+            "gross_margin_percent": margin_pct,
+            "in_stock_units": st_data["in_stock_units"],
+            "landed_stock_value": round(st_data["landed_stock_value"], 2),
+            "badge": badge
+        })
+    subcategories_breakdown.sort(key=lambda x: (x["this_year_units"], x["total_sold_units"]), reverse=True)
+
+    # Product breakdown
     product_breakdown = []
     for p in matching_prods:
         sold_u = prod_sales_map[p.id]["sold_units"]
         sold_r = round(prod_sales_map[p.id]["revenue"], 2)
+        sold_gp = round(prod_sales_map[p.id]["gross_profit"], 2)
+        margin_pct = round((sold_gp / max(0.01, sold_r)) * 100, 1) if sold_r > 0 else 0.0
         in_stk = p.stock_quantity
         dmg_qty = p.damaged_quantity or 0
         total_brought = sold_u + in_stk + dmg_qty
@@ -284,10 +512,15 @@ def get_yoy_comparison(
             "size": p.size or "Standard",
             "color": p.color or "Standard",
             "category_name": p.category.name if p.category else "",
+            "subcategory_name": p.subcategory.name if p.subcategory else "",
             "purchase_price": p.purchase_price,
+            "transportation_cost": getattr(p, "transportation_cost", 0.0) or 0.0,
+            "effective_cost": round((p.purchase_price or 0.0) + (getattr(p, "transportation_cost", 0.0) or 0.0), 2),
             "selling_price": p.selling_price,
             "sold_units": sold_u,
             "sold_revenue": sold_r,
+            "sold_gross_profit": sold_gp,
+            "gross_margin_percent": margin_pct,
             "in_stock": in_stk,
             "damaged_quantity": dmg_qty,
             "total_brought": total_brought,
@@ -297,12 +530,12 @@ def get_yoy_comparison(
 
     product_breakdown.sort(key=lambda x: (x["sold_units"], x["in_stock"]), reverse=True)
 
-    # 2. Size-by-Size Aggregated Summary
+    # Size breakdown
     size_sold_map = defaultdict(lambda: {"sold_units": 0, "revenue": 0.0})
     size_stock_map = defaultdict(int)
     size_damage_map = defaultdict(int)
 
-    for item, _ in items:
+    for item, _ in items_query:
         sz = (item.size or "Standard").strip().upper()
         size_sold_map[sz]["sold_units"] += item.quantity
         size_sold_map[sz]["revenue"] += item.total_price
@@ -314,7 +547,6 @@ def get_yoy_comparison(
 
     all_sizes = sorted(list(set(list(size_sold_map.keys()) + list(size_stock_map.keys()))))
     size_breakdown = []
-
     for sz in all_sizes:
         sold_u = size_sold_map[sz]["sold_units"]
         sold_r = round(size_sold_map[sz]["revenue"], 2)
@@ -340,19 +572,17 @@ def get_yoy_comparison(
             "sell_through_percent": sell_through,
             "status": status
         })
-
-    # Sort size breakdown by most units sold
     size_breakdown.sort(key=lambda x: x["sold_units"], reverse=True)
 
     best_size = size_breakdown[0]["size"] if size_breakdown and size_breakdown[0]["sold_units"] > 0 else "N/A"
     most_stock_size = sorted(size_breakdown, key=lambda x: x["in_stock"], reverse=True)[0]["size"] if size_breakdown and size_breakdown[0]["in_stock"] > 0 else "N/A"
-
     total_units_sold_all_time = sum(s["sold_units"] for s in size_breakdown)
     overall_sell_through = round((total_units_sold_all_time / max(1, total_units_sold_all_time + total_remaining_stock + total_damaged_stock)) * 100, 1)
 
     smart_advice = (
-        f"🏆 Top-Selling Size: '{best_size}'. Next season recommendation: Increase re-orders for {best_size} by 25-40% early in the season. "
-        f"Monitor size '{most_stock_size}' (currently {size_stock_map.get(most_stock_size, 0)} units in stock) to avoid capital lockup."
+        f"🏆 Top-Selling Size: '{best_size}'. Peak demand month: '{peak_month_obj['month_name']}' ({peak_month_obj['units']} units). "
+        f"Next season recommendation: Stock up on {best_size} 3 weeks ahead of {peak_month_obj['month_name']}. "
+        f"Monitor size '{most_stock_size}' ({size_stock_map.get(most_stock_size, 0)} units in stock) to avoid capital lockup."
         if best_size != "N/A" else f"Catalog currently has {total_remaining_stock} units in stock. Check seasonal promotion."
     )
 
@@ -363,23 +593,38 @@ def get_yoy_comparison(
             "year": current_year,
             "units_sold": this_year_stats["units_sold"],
             "revenue": round(this_year_stats["revenue"], 2),
+            "gross_profit": round(this_year_stats["gross_profit"], 2),
             "bill_count": this_year_stats["bill_count"]
         },
         "last_year": {
             "year": current_year - 1,
             "units_sold": last_year_stats["units_sold"],
             "revenue": round(last_year_stats["revenue"], 2),
+            "gross_profit": round(last_year_stats["gross_profit"], 2),
             "bill_count": last_year_stats["bill_count"]
         },
         "two_years_ago": {
             "year": current_year - 2,
             "units_sold": two_years_ago_stats["units_sold"],
             "revenue": round(two_years_ago_stats["revenue"], 2),
+            "gross_profit": round(two_years_ago_stats["gross_profit"], 2),
             "bill_count": two_years_ago_stats["bill_count"]
         },
         "yoy_growth_revenue_percent": yoy_growth_revenue,
         "yoy_growth_units_percent": yoy_growth_units,
+        "seasonality_analysis": {
+            "peak_month": peak_month_obj["month_name"] if peak_month_obj["units"] > 0 else "N/A",
+            "peak_units": peak_month_obj["units"],
+            "peak_revenue": round(peak_month_obj["revenue"], 2),
+            "lowest_month": lowest_month_obj["month_name"] if lowest_month_obj["units"] > 0 else "N/A",
+            "monthly_seasonality": seasonality_list
+        },
         "monthly_trend": sorted_monthly,
+        "attributes_breakdown": {
+            "sleeves": [{"sleeve": k, "units_sold": v["units_sold"], "revenue": round(v["revenue"], 2), "in_stock": v["in_stock"]} for k, v in sorted(sleeve_map.items(), key=lambda x: x[1]["units_sold"], reverse=True)],
+            "departments": [{"department": k, "units_sold": v["units_sold"], "revenue": round(v["revenue"], 2), "in_stock": v["in_stock"]} for k, v in sorted(dept_map.items(), key=lambda x: x[1]["units_sold"], reverse=True)]
+        },
+        "subcategories_breakdown": subcategories_breakdown,
         "inventory_summary": {
             "total_in_stock": total_remaining_stock,
             "total_damaged_stock": total_damaged_stock,

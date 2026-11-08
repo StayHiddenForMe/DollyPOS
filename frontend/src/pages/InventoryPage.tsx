@@ -689,7 +689,12 @@ export const InventoryPage: React.FC = () => {
 
                       {/* Cost */}
                       <td className="py-2.5 px-3 text-right font-mono text-slate-400">
-                        {formatINR(p.purchase_price)}
+                        <div>{formatINR(p.purchase_price)}</div>
+                        {(p.transportation_cost || 0) > 0 && (
+                          <div className="text-[9.5px] text-blue-500 font-mono" title="Transport / Extra Cost">
+                            +₹{p.transportation_cost}
+                          </div>
+                        )}
                       </td>
 
                       {/* Selling Price */}

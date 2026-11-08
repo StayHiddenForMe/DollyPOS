@@ -1,6 +1,6 @@
 import enum
 from datetime import datetime
-from sqlalchemy import Column, Integer, String, Float, DateTime, ForeignKey, Text, Enum
+from sqlalchemy import Column, Integer, String, Float, Numeric, DateTime, ForeignKey, Text, Enum
 from sqlalchemy.orm import relationship
 from app.core.database import Base
 
@@ -54,6 +54,8 @@ class PurchaseItem(Base):
     barcode = Column(String(50), nullable=True)
     quantity = Column(Integer, default=1, nullable=False)
     cost_price = Column(Float, default=0.0, nullable=False)
+    allocated_freight = Column(Numeric(14, 4), default=0.0000, nullable=False)
+    landed_cost = Column(Numeric(14, 4), default=0.0000, nullable=False)
     selling_price = Column(Float, default=0.0, nullable=False)
     gst_percent = Column(Float, default=0.0, nullable=False)
     total_cost = Column(Float, default=0.0, nullable=False)
