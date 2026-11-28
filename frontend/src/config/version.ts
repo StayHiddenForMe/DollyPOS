@@ -5,10 +5,79 @@ export interface VersionRelease {
   highlights: string[];
 }
 
-export const APP_VERSION = 'v2.1.1';
-export const RELEASE_DATE = '2026-11-08';
+export const APP_VERSION = 'v2.5.0';
+export const RELEASE_DATE = '2026-11-27';
 
 export const VERSION_HISTORY: VersionRelease[] = [
+  {
+    version: 'v2.5.0',
+    date: '2026-11-27',
+    title: '12-Digit Smart Barcodes, Compact Bill Numbers, Zero Round-Off Precision, Restore Archive & Turnover Analytics',
+    highlights: [
+      '12-Digit Smart Barcode Standard (Variation B): EAN-compliant 890 + YYMMDD + SSS sequence delivering zero collisions, instant auto-generation on new products, and rapid laser scanner reads',
+      'Compact Bill & Return Numbers: Streamlined 13-character bill numbers (DLY2611270001 and RET2611270001) that fit cleanly across 58mm and 80mm thermal receipt printers without wrapping',
+      'Exact 2-Decimal Paise Financial Precision: Fully removed aggressive integer round-offs across POS checkout, customer returns, and Khata dues (e.g. ₹122.40 preserved exactly as ₹122.40)',
+      'Soft-Deleted Products Archive & 1-Click Restore: Dedicated restore modal accessible directly by clicking "Actions" on Inventory, ensuring items deleted by mistake can be restored with 1 click',
+      'Standalone Return Vouchers in Sales Register: Excel Sales & Profitability export now merges standalone cash/UPI return orders (RET...) with negative subtotals and taxes, guaranteeing true Net Sales on column SUM()',
+      'Inventory Turnover Ratio (ITR) & Days Sales of Inventory (DSI): Automated stock velocity metrics added to Inventory Asset Valuation Excel for both Store Executive Summary and Category Breakdown',
+      'Streamlined Suppliers & Dues Ledger: Single-screen vendor management with fast purchase bill note logging (+ Record Purchase Bill) and 1-click Pay Due settlement modal',
+      'Dynamic Health Check & Port Isolation: Auto-detecting health statusbar derived directly from API base URL, guaranteeing zero port collisions between v2 (Port 8001) and v1 (Port 8000)'
+    ]
+  },
+  {
+    version: 'v2.4.0',
+    date: '2026-11-20',
+    title: 'Indian Financial Year Architecture, Executive Balance Sheet, 3-Tier Cash Flow & Year-End Closing Engine',
+    highlights: [
+      'Automated Indian Financial Year Lifecycle (01 April - 31 March): Dynamic annual accounting calendar with automated opening/closing balance ledgers, status tracking, and 100% code-free rollover year after year',
+      'Executive Double-Entry Balance Sheet: Real-time financial position balancing (Total Assets = Total Liabilities + Owner\'s Equity) with live Current Assets (Inventory AVCO, Khata Receivables, Cash & Bank) and Fixed Store Assets',
+      '3-Tier Cash Flow Engine: Clear separation of Operating Activities (Sales, Khata collections, refunds, vendor payments, OPEX), Investing Activities (Store infrastructure & assets), and Financing Activities (Capital introduced, borrowings, drawings)',
+      'Cash Flow vs Profitability Intelligence: High-impact analytical distinction clarifying the difference between liquid cash flow changes and true accounting P&L net profit',
+      'Automated 31st March Year-End Closing Wizard: One-click annual closing transferring net profit/loss into owner\'s capital, computing closing balances, and generating the next financial year with opening balance snapshots',
+      'Fixed Store Assets Registry & Depreciation Engine: Direct management of shop furniture, counters, POS computers, laser barcode scanners, thermal printers, and inverter/batteries with category-specific depreciation rates',
+      'Owner\'s Capital & Drawings Ledger: Dedicated tracking of additional personal investments, personal drawing withdrawals, and store borrowings',
+      'Clean 6-Period Navigation Switcher: Removed obsolete Calendar Year in favor of high-precision Indian retail periods (Today, This Month, Current FY, Previous FY, All Time, Custom Range) with dynamic FY badges'
+    ]
+  },
+  {
+    version: 'v2.3.0',
+    date: '2026-11-17',
+    title: '100,000+ Scale Engine, All Reports Central Hub, Trigram Search & Production Readiness',
+    highlights: [
+      '100,000+ Products Ultra-High Throughput: Stress-tested and benchmarked with 100,017 unique SKUs; POS barcode lookup delivers in 7ms, catalog pagination in 30ms, and checkout in 149ms',
+      'High-Speed SQL Aggregation Smart Advisor: Converted inventory asset valuation and category matrices from heavy in-memory loops to server-side SQL GROUP BY queries, cutting response times from 6.8s to 380ms with 0MB RAM leakage',
+      'Spacious 2-Row Responsive Valuation Layout & Unclipped P&L KPI Cards: Eliminated cramped tile collisions and text overflow across large crore/lakh balances; removed line truncation on P&L cards so GST and formula breakdowns are 100% visible',
+      'Non-Blocking Global Top Loading Bar (with Live Progress %): Integrated glowing top progress bar with dynamic pill indicator (15% -> 50% -> 85% -> 100%) that never locks mouse clicks or freezes sidebar navigation',
+      '134x Faster Damaged Stock & Procurement Buying Sheets: Added server-side SQL pagination to /inventory/damaged-products (26ms vs 31s) and top-priority reorder filtering to low stock buying sheets (198ms vs 10s)',
+      'PostgreSQL Trigram & Composite Indexing: Deployed pg_trgm GIN search indexes alongside fast-path B-Tree lookups for barcodes, speed dials (SD1..SD999), and SKU codes',
+      'All Reports Central Hub: Consolidated 8 automated operational export channels (Sales Invoices, GST GSTR-1, Category Sales, Khata Ledger, Procurement Expenses, Cash Drawer, Inventory Ageing & Dead Stock, and Inventory Catalog)',
+      'GST Accounting on Returns & Executive P&L PDF: Automated GST liability reversals on customer returns, gross item exchange crediting, dynamic Net GST liability tile, and vector-printed executive P&L statement'
+    ]
+  },
+  {
+    version: 'v2.2.1',
+    date: '2026-11-16',
+    title: 'Bunch / Set-Wise Variant Generator, Live Midnight Statusbar Clock & Valuation Excel Studio',
+    highlights: [
+      'Wholesale Bunch & Set-Wise Intake (Option B): Interactive breakdown strip inside Add Product modal enabling seamless creation of garment sets with individual colors, quantities, and sizes (e.g. 16: Red, 18: Blue, 20: Green)',
+      'Live Date Clock with Midnight Transition: Statusbar now displays short localized date (DD/MM/YY) alongside real-time seconds clock with automatic midnight rollover',
+      'Free Size Barcode Optimization: Replaced long "Free Size" label with compact "F SZ" on 50x25mm garment barcode stickers to prevent style code truncation',
+      'Clean Blank Size Standards: Purged all legacy "Standard" placeholder fallbacks across catalog, reports, and procurement, keeping unassigned sizes completely clean',
+      'Multi-Tab Inventory Asset Valuation Excel (.xlsx): High-fidelity spreadsheet export for business intelligence asset valuation with executive summary and department/subcategory breakdown'
+    ]
+  },
+  {
+    version: 'v2.1.2',
+    date: '2026-11-12',
+    title: 'BI Engine Profit Calculation Accuracy, Net Returns Balancing & Single-Item Sandbox Verification',
+    highlights: [
+      'Zero Double-Tax Bug Elimination: Pre-tax item total prices are now preserved accurately without redundant GST re-subtraction, restoring true profit margins and realized earnings',
+      'Net Units Sold & Returns Harmonization: Category & Subcategory matrix along with product drill-down modals now display net units sold and highlight returned units (X sold, Y ret), eliminating confusing "sold units with zero profit" discrepancies',
+      'Landed Cost (AVCO) Fallback Engine: Real-time fallback to product average landed cost (or purchase price + transport) on historical or newly billed items missing inline line-item costs',
+      'Active & Non-Cancelled Invoice Guard: Subcategory product drill-down query synchronized to strictly exclude held or cancelled bills from product unit metrics',
+      'Lean Sandbox Oral-Math Baseline: Sandbox database purged of legacy test clutter down to 3 pristine products for instant mental math verification'
+    ]
+  },
   {
     version: 'v2.1.1',
     date: '2026-11-08',

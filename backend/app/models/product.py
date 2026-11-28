@@ -31,7 +31,6 @@ class Product(Base):
     # Financials
     purchase_price = Column(Float, default=0.0, nullable=False)
     transportation_cost = Column(Float, default=0.0, nullable=False)
-    extra_charges = Column(Float, default=0.0, nullable=True)
     average_landed_cost = Column(Numeric(14, 4), default=0.0000, nullable=False)
     selling_price = Column(Float, default=0.0, nullable=False)
     mrp = Column(Float, default=0.0, nullable=False)

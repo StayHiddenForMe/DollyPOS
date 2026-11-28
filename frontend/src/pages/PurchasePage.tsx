@@ -76,7 +76,7 @@ export const PurchasePage: React.FC = () => {
 
   const subtotal = items.reduce((sum, i) => sum + (i.cost_price * i.quantity), 0);
   const taxTotal = items.reduce((sum, i) => sum + ((i.cost_price * i.quantity) * (i.gst_percent / 100)), 0);
-  const grandTotal = Math.round(subtotal + taxTotal + shippingCharges - discountAmount);
+  const grandTotal = Math.round((subtotal + taxTotal + shippingCharges - discountAmount) * 100) / 100;
 
   const handleSubmitInward = async () => {
     if (!selectedVendor) {

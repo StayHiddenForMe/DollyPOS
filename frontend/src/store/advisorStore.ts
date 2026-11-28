@@ -2,7 +2,7 @@ import { create } from 'zustand';
 import api from '../utils/api';
 
 export type AdvisorTab = 'BI_DASHBOARD' | 'DEADSTOCK' | 'CUSTOMERS';
-export type BISubTab = 'VALUATION' | 'CATEGORIES' | 'PERFORMANCE';
+export type BISubTab = 'VALUATION' | 'CATEGORIES' | 'SEASONAL' | 'PERFORMANCE';
 
 interface AdvisorState {
   activeTab: AdvisorTab;

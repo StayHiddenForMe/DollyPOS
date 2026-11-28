@@ -2,7 +2,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import { Product, Category, Vendor } from '../../types';
 import api from '../../utils/api';
 import { formatDisplayName } from '../../utils/formatters';
-import { X, Tag, Check, Truck, Lock, Unlock, Percent, Plus, Minus, Printer, Trash2, Barcode, RefreshCw } from 'lucide-react';
+import { X, Tag, Check, Truck, Lock, Unlock, Percent, Plus, Minus, Printer, Trash2, Barcode, RefreshCw, Package } from 'lucide-react';
 import {
   GARMENT_STYLE_OPTIONS,
   parseProductStyleCode,
@@ -34,6 +34,15 @@ interface FormBarcodeQueueItem {
   mrp: number;
   copies: number;
 }
+
+export interface SetVariantRow {
+  id: string;
+  size: string;
+  color: string;
+  quantity: number;
+}
+
+const QUICK_COLORS = ['Red', 'Blue', 'Green', 'Yellow', 'Pink', 'Black', 'White', 'Navy', 'Orange', 'Grey'];
 
 const PRESET_SIZES = [
   '000', '00', '0', '1', '2', '3',
@@ -97,6 +106,10 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
   const [lockedTransportationCost, setLockedTransportationCost] = useState<number>(0);
   const [isTransportationLocked, setIsTransportationLocked] = useState<boolean>(true);
 
+  // Sizes Lock (kept until modal is closed)
+  const [lockedSizes, setLockedSizes] = useState<string[]>([]);
+  const [isSizeLocked, setIsSizeLocked] = useState<boolean>(false);
+
   const [formData, setFormData] = useState({
     name: '',
     barcode: '',
@@ -128,6 +141,7 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
   });
 
   const [selectedSizes, setSelectedSizes] = useState<string[]>([]);
+  const [setVariants, setSetVariants] = useState<SetVariantRow[]>([]);
   const [customSize, setCustomSize] = useState('');
   const [customStyleInput, setCustomStyleInput] = useState('');
   const [customStyleCodes, setCustomStyleCodes] = useState<string[]>(() => {
@@ -266,7 +280,14 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
           margin_percent: product.margin_percent,
           price_change_reason: 'Price Update'
         });
-        setSelectedSizes(product.size ? [product.size] : []);
+        const cleanProdSize = product.size && product.size.toLowerCase() !== 'standard' ? product.size : '';
+        setSelectedSizes(cleanProdSize ? [cleanProdSize] : []);
+        setSetVariants(cleanProdSize ? [{
+          id: `edit_${product.id}`,
+          size: cleanProdSize,
+          color: product.color || '',
+          quantity: product.stock_quantity || 1
+        }] : []);
         setLockedVendorCode(product.vendor_code || '');
         setLockedCategoryId(product.category_id);
         setLockedSubcategoryId(product.subcategory_id);
@@ -284,6 +305,27 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
     }
   }, [product, isOpen]);
 
+  const generateFallbackBarcode = () => {
+    const now = new Date();
+    const yy = String(now.getFullYear()).slice(-2);
+    const mm = String(now.getMonth() + 1).padStart(2, '0');
+    const dd = String(now.getDate()).padStart(2, '0');
+    return `890${yy}${mm}${dd}001`;
+  };
+
+  const fetchAndApplyNextBarcode = async () => {
+    try {
+      const res = await api.get('/inventory/next-barcode');
+      if (res.data && res.data.barcode) {
+        setFormData(prev => ({ ...prev, barcode: res.data.barcode }));
+        return res.data.barcode;
+      }
+    } catch (err) {
+      console.warn('Could not fetch next sequential barcode from server:', err);
+    }
+    return null;
+  };
+
   const resetFormForNewItem = (nextMinAlert?: number, nextStyleCode?: string, nextTransport?: number) => {
     const timestamp = Date.now().toString();
     const effectiveMinAlert = nextMinAlert !== undefined ? nextMinAlert : lockedMinStockAlert;
@@ -291,7 +333,7 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
     const effectiveTransport = nextTransport !== undefined ? nextTransport : lockedTransportationCost;
     setFormData({
       name: '',
-      barcode: `890${timestamp.slice(-9)}`,
+      barcode: generateFallbackBarcode(),
       sku: `DLY-${timestamp.slice(-6)}`,
       purchase_price: 0,
       transportation_cost: isTransportationLocked ? effectiveTransport : 0,
@@ -318,15 +360,36 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
       margin_percent: 0,
       price_change_reason: 'Price Update'
     });
-    setSelectedSizes([]);
+    // Fetch exact sequential barcode from backend
+    fetchAndApplyNextBarcode();
+
+    if (!isSizeLocked) {
+      setSelectedSizes([]);
+      setSetVariants([]);
+    } else {
+      setSetVariants(
+        selectedSizes.map(sz => ({
+          id: `${sz}_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+          size: sz,
+          color: '',
+          quantity: 1
+        }))
+      );
+    }
     setCustomSize('');
     setCustomStyleInput('');
   };
 
-  const handleRegenerateBarcode = () => {
-    const timestamp = Date.now().toString();
-    const newBarcode = `890${timestamp.slice(-9)}`;
-    setFormData(prev => ({ ...prev, barcode: newBarcode }));
+  const handleRegenerateBarcode = async () => {
+    const serverBarcode = await fetchAndApplyNextBarcode();
+    if (!serverBarcode) {
+      const now = new Date();
+      const yy = String(now.getFullYear()).slice(-2);
+      const mm = String(now.getMonth() + 1).padStart(2, '0');
+      const dd = String(now.getDate()).padStart(2, '0');
+      const randSuffix = String(Math.floor(Math.random() * 900) + 100);
+      setFormData(prev => ({ ...prev, barcode: `890${yy}${mm}${dd}${randSuffix}` }));
+    }
   };
 
   const handlePriceChange = (purchase: number, transportation: number, selling: number) => {
@@ -382,19 +445,84 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
   };
 
   const toggleSize = (sz: string) => {
-    setSelectedSizes(prev => 
-      prev.includes(sz) ? prev.filter(s => s !== sz) : [...prev, sz]
-    );
+    const cleanSz = (sz.toLowerCase() === 'free size' || sz.toLowerCase() === 'freesize') ? 'F SZ' : sz;
+    const isCurrentlySelected = selectedSizes.includes(cleanSz);
+
+    if (isCurrentlySelected) {
+      setSelectedSizes(prev => prev.filter(s => s !== cleanSz));
+      setSetVariants(prev => prev.filter(v => v.size !== cleanSz));
+    } else {
+      setSelectedSizes(prev => (prev.includes(cleanSz) ? prev : [...prev, cleanSz]));
+      setSetVariants(prev => {
+        if (prev.some(v => v.size === cleanSz)) return prev;
+        return [
+          ...prev,
+          {
+            id: `${cleanSz}_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+            size: cleanSz,
+            color: formData.color || '',
+            quantity: formData.stock_quantity || 1
+          }
+        ];
+      });
+    }
   };
 
   const handleAddCustomSize = () => {
     if (customSize.trim()) {
-      const clean = customSize.trim();
-      if (!selectedSizes.includes(clean)) {
-        setSelectedSizes(prev => [...prev, clean]);
+      let clean = customSize.trim();
+      if (clean.toLowerCase() === 'free size' || clean.toLowerCase() === 'freesize' || clean.toLowerCase() === 'fs') {
+        clean = 'F SZ';
+      } else if (clean.toLowerCase() === 'standard' || clean.toLowerCase() === 'no size' || clean.toLowerCase() === 'none') {
+        clean = '';
+      }
+      if (clean && !selectedSizes.includes(clean)) {
+        setSelectedSizes(prev => (prev.includes(clean) ? prev : [...prev, clean]));
+        setSetVariants(prev => {
+          if (prev.some(v => v.size === clean)) return prev;
+          return [
+            ...prev,
+            {
+              id: `${clean}_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+              size: clean,
+              color: formData.color || '',
+              quantity: formData.stock_quantity || 1
+            }
+          ];
+        });
       }
       setCustomSize('');
     }
+  };
+
+  const handleAddVariantRowForSize = (size: string) => {
+    setSetVariants(curr => [
+      ...curr,
+      {
+        id: `${size}_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+        size: size,
+        color: '',
+        quantity: 1
+      }
+    ]);
+  };
+
+  const handleRemoveVariantRow = (id: string) => {
+    const target = setVariants.find(v => v.id === id);
+    if (!target) return;
+    const updated = setVariants.filter(v => v.id !== id);
+    setSetVariants(updated);
+    if (!updated.some(v => v.size === target.size)) {
+      setSelectedSizes(prev => prev.filter(s => s !== target.size));
+    }
+  };
+
+  const handleVariantColorChange = (id: string, color: string) => {
+    setSetVariants(curr => curr.map(v => v.id === id ? { ...v, color: capitalizeFirstWord(color) } : v));
+  };
+
+  const handleVariantQtyChange = (id: string, qty: number) => {
+    setSetVariants(curr => curr.map(v => v.id === id ? { ...v, quantity: Math.max(1, qty) } : v));
   };
 
   const handleAddCustomStyleCode = () => {
@@ -465,7 +593,19 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
         onSaveSuccess();
         setTimeout(() => onClose(), 600);
       } else {
-        if (selectedSizes.length > 1) {
+        if (selectedSizes.length > 1 || setVariants.length > 1) {
+          const variantsPayload = setVariants.length > 0
+            ? setVariants.map(v => ({
+                size: v.size,
+                color: v.color.trim() || formData.color || undefined,
+                quantity: v.quantity || 1
+              }))
+            : selectedSizes.map(sz => ({
+                size: sz,
+                color: formData.color || undefined,
+                quantity: formData.stock_quantity || 1
+              }));
+
           const multiPayload = {
             name: formData.name.trim(),
             base_barcode: formData.barcode.trim(),
@@ -474,6 +614,7 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
             subcategory_id: formData.subcategory_id,
             vendor_code: formData.vendor_code || undefined,
             sizes: selectedSizes,
+            variants: variantsPayload,
             color: formData.color || undefined,
             fabric: formData.fabric || undefined,
             season: finalSeason,
@@ -491,28 +632,36 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
             speed_dial_color: formData.speed_dial_color
           };
           const res = await api.post('/inventory/multi-size', multiPayload);
+          const createdList: Product[] = Array.isArray(res.data) ? res.data : [];
           if (isBarcodeQueueEnabled) {
-            const createdList: Product[] = Array.isArray(res.data) ? res.data : [];
             const newItems: FormBarcodeQueueItem[] = createdList.map((cp, idx) => ({
               uid: `${cp.id || Date.now()}_${idx}_${Math.random().toString(36).slice(2, 6)}`,
               productId: cp.id,
               name: cp.name || formData.name.trim(),
               barcode: cp.barcode,
               size: cp.size || undefined,
-              color: cp.color || formData.color || undefined,
+              color: cp.color || undefined,
               styleCode: cp.fabric || formData.fabric || undefined,
               mrp: cp.mrp || cp.selling_price || formData.mrp || formData.selling_price,
-              copies: cp.stock_quantity || formData.stock_quantity || 1
+              copies: cp.stock_quantity || 1
             }));
             setBarcodeQueue(prev => [...prev, ...newItems]);
           }
-          setSuccessBanner(`✓ Saved ${selectedSizes.length} size variants (${selectedSizes.join(', ')})!${isBarcodeQueueEnabled ? ' Added to Barcode Queue →' : ' Ready for next.'}`);
+          const variantSummaryStr = createdList.map(cp => `${cp.size || 'No Size'}${cp.color ? ` : ${cp.color}` : ''}`).join(', ');
+          setSuccessBanner(`✓ Saved ${createdList.length} bunch variants (${variantSummaryStr})!${isBarcodeQueueEnabled ? ' Added to Barcode Queue →' : ' Ready for next.'}`);
         } else {
+          let singleSize = (selectedSizes[0] || '').trim();
+          if (singleSize.toLowerCase() === 'free size' || singleSize.toLowerCase() === 'freesize' || singleSize.toLowerCase() === 'fs') {
+            singleSize = 'F SZ';
+          } else if (singleSize.toLowerCase() === 'standard' || singleSize.toLowerCase() === 'none' || singleSize.toLowerCase() === 'nan') {
+            singleSize = '';
+          }
+
           const singlePayload = {
             ...formData,
             transportation_cost: formData.transportation_cost || 0.0,
             mrp: formData.mrp || formData.selling_price || 0.0,
-            size: selectedSizes[0] || undefined,
+            size: singleSize || undefined,
             season: finalSeason,
             speed_dial_code: formData.speed_dial_code.trim() || undefined,
             vendor_code: formData.vendor_code || undefined
@@ -590,10 +739,10 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
             </div>
             <div>
               <h2 className="text-sm font-bold text-slate-800 dark:text-white leading-tight">
-                {product ? 'Edit Product' : 'Add Product (Fast Continuous Entry)'}
+                {product ? 'Edit Product' : 'Add Kids Product'}
               </h2>
               <p className="text-[10.5px] text-slate-500">
-                Press <kbd className="px-1 py-0.2 bg-slate-200 dark:bg-slate-700 rounded font-mono font-bold text-[9.5px]">Esc</kbd> to close • Short Code, Category, Vendor, Transport &amp; Low Stock stay locked for rapid entry
+                Press <kbd className="px-1 py-0.2 bg-slate-200 dark:bg-slate-700 rounded font-mono font-bold text-[9.5px]">Esc</kbd> to close • Short Code, Category, Vendor, Transport, Sizes &amp; Low Stock stay locked for rapid entry
               </p>
             </div>
           </div>
@@ -662,7 +811,7 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
                         type="button"
                         onClick={handleRegenerateBarcode}
                         className="text-[10.5px] text-pink-600 hover:text-pink-700 dark:text-pink-400 font-bold flex items-center gap-1 hover:underline"
-                        title="Generate a new unique 890 barcode"
+                        title="Generate next 12-digit barcode (890 + YYMMDD + SSS)"
                       >
                         <RefreshCw className="w-3 h-3" />
                         <span>Regenerate</span>
@@ -676,7 +825,7 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
                         onClick={(e) => e.currentTarget.select()}
                         onChange={(e) => setFormData({ ...formData, barcode: e.target.value })}
                         className="w-full px-3 py-1.5 text-xs font-mono font-bold bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 focus:border-pink-600 rounded-lg focus:outline-none pr-8"
-                        placeholder="e.g. 890123456789"
+                        placeholder="e.g. 890261127001"
                         required
                       />
                       <button
@@ -700,15 +849,15 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
                       <button
                         type="button"
                         onClick={() => setIsStyleCodeLocked(!isStyleCodeLocked)}
-                        className={`flex items-center gap-0.5 px-1.5 py-0.2 rounded text-[9.5px] font-bold transition-colors ${
+                        className={`flex items-center gap-0.5 px-1.5 py-0.2 rounded text-[9.5px] font-bold transition-colors border ${
                           isStyleCodeLocked
-                            ? 'bg-pink-50 text-pink-700 border border-pink-200'
-                            : 'bg-slate-100 text-slate-400'
+                            ? 'border-rose-300 dark:border-rose-800 bg-rose-100 text-rose-700 dark:bg-rose-950/80 dark:text-rose-300'
+                            : 'border-emerald-300 dark:border-emerald-800 bg-emerald-100 text-emerald-700 dark:bg-emerald-950/80 dark:text-emerald-300'
                         }`}
                         title="Keep Short Code locked for continuous product entry until modal is closed"
                       >
-                        {isStyleCodeLocked ? <Lock className="w-2.5 h-2.5" /> : <Unlock className="w-2.5 h-2.5" />}
-                        {isStyleCodeLocked ? 'Locked' : 'Unlock'}
+                        {isStyleCodeLocked ? <Lock className="w-2.5 h-2.5 text-rose-600 dark:text-rose-400" /> : <Unlock className="w-2.5 h-2.5 text-emerald-600 dark:text-emerald-400" />}
+                        <span>{isStyleCodeLocked ? 'Locked' : 'Unlock'}</span>
                       </button>
                     )}
                   </span>
@@ -842,12 +991,14 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
                   <button
                     type="button"
                     onClick={() => setIsTransportationLocked(!isTransportationLocked)}
-                    className={`flex items-center gap-1 text-[10px] px-1.5 py-0.5 rounded transition-colors ${
-                      isTransportationLocked ? 'bg-slate-200 text-slate-800 dark:bg-slate-700 dark:text-slate-200 font-bold' : 'bg-slate-100 text-slate-500 dark:bg-slate-800 dark:text-slate-400'
+                    className={`flex items-center gap-1 text-[10px] px-1.5 py-0.5 rounded transition-colors border font-bold ${
+                      isTransportationLocked
+                        ? 'border-rose-300 dark:border-rose-800 bg-rose-100 text-rose-700 dark:bg-rose-950/80 dark:text-rose-300'
+                        : 'border-emerald-300 dark:border-emerald-800 bg-emerald-100 text-emerald-700 dark:bg-emerald-950/80 dark:text-emerald-300'
                     }`}
                     title="Keep Transport Cost locked for continuous product entry until modal is closed"
                   >
-                    {isTransportationLocked ? <Lock className="w-2.5 h-2.5" /> : <Unlock className="w-2.5 h-2.5" />}
+                    {isTransportationLocked ? <Lock className="w-2.5 h-2.5 text-rose-600 dark:text-rose-400" /> : <Unlock className="w-2.5 h-2.5 text-emerald-600 dark:text-emerald-400" />}
                     <span>{isTransportationLocked ? 'Locked' : 'Unlock'}</span>
                   </button>
                 </div>
@@ -912,13 +1063,14 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
                   <button
                     type="button"
                     onClick={() => setIsCategoryLocked(!isCategoryLocked)}
-                    className={`text-[9.5px] flex items-center gap-0.5 font-bold px-1.5 py-0.2 rounded transition-colors ${
-                      isCategoryLocked 
-                        ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-300' 
-                        : 'bg-slate-100 text-slate-500'
+                    className={`text-[9.5px] flex items-center gap-0.5 font-bold px-1.5 py-0.2 rounded transition-colors border ${
+                      isCategoryLocked
+                        ? 'border-rose-300 dark:border-rose-800 bg-rose-100 text-rose-700 dark:bg-rose-950/80 dark:text-rose-300'
+                        : 'border-emerald-300 dark:border-emerald-800 bg-emerald-100 text-emerald-700 dark:bg-emerald-950/80 dark:text-emerald-300'
                     }`}
+                    title="Keep Category locked for continuous product entry"
                   >
-                    {isCategoryLocked ? <Lock className="w-2.5 h-2.5" /> : <Unlock className="w-2.5 h-2.5" />}
+                    {isCategoryLocked ? <Lock className="w-2.5 h-2.5 text-rose-600 dark:text-rose-400" /> : <Unlock className="w-2.5 h-2.5 text-emerald-600 dark:text-emerald-400" />}
                     <span>{isCategoryLocked ? 'Locked' : 'Unlock'}</span>
                   </button>
                 </div>
@@ -974,11 +1126,14 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
                   <button
                     type="button"
                     onClick={() => setIsVendorLocked(!isVendorLocked)}
-                    className={`text-[9.5px] flex items-center gap-0.5 px-1.5 py-0.2 rounded font-bold ${
-                      isVendorLocked ? 'bg-pink-100 text-pink-700' : 'bg-slate-100 text-slate-500'
+                    className={`text-[9.5px] flex items-center gap-0.5 px-1.5 py-0.2 rounded font-bold transition-colors border ${
+                      isVendorLocked
+                        ? 'border-rose-300 dark:border-rose-800 bg-rose-100 text-rose-700 dark:bg-rose-950/80 dark:text-rose-300'
+                        : 'border-emerald-300 dark:border-emerald-800 bg-emerald-100 text-emerald-700 dark:bg-emerald-950/80 dark:text-emerald-300'
                     }`}
+                    title="Keep Vendor locked for continuous product entry"
                   >
-                    {isVendorLocked ? <Lock className="w-2.5 h-2.5" /> : <Unlock className="w-2.5 h-2.5" />}
+                    {isVendorLocked ? <Lock className="w-2.5 h-2.5 text-rose-600 dark:text-rose-400" /> : <Unlock className="w-2.5 h-2.5 text-emerald-600 dark:text-emerald-400" />}
                     <span>{isVendorLocked ? 'Locked' : 'Unlock'}</span>
                   </button>
                 </div>
@@ -1022,10 +1177,36 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
                   <label className="font-bold text-slate-700 dark:text-slate-300">
                     Sizes <span className="text-slate-400 font-normal">(Pick 1 or multiple variants)</span>
                   </label>
+                  {!product && (
+                    <button
+                      type="button"
+                      onClick={() => setIsSizeLocked(!isSizeLocked)}
+                      className={`text-[9.5px] flex items-center gap-0.5 font-bold px-1.5 py-0.2 rounded transition-colors border ${
+                        isSizeLocked
+                          ? 'border-rose-300 dark:border-rose-800 bg-rose-100 text-rose-700 dark:bg-rose-950/80 dark:text-rose-300'
+                          : 'border-emerald-300 dark:border-emerald-800 bg-emerald-100 text-emerald-700 dark:bg-emerald-950/80 dark:text-emerald-300'
+                      }`}
+                      title="Keep selected sizes locked for continuous product entry until modal is closed"
+                    >
+                      {isSizeLocked ? <Lock className="w-2.5 h-2.5 text-rose-600 dark:text-rose-400" /> : <Unlock className="w-2.5 h-2.5 text-emerald-600 dark:text-emerald-400" />}
+                      <span>{isSizeLocked ? 'Locked' : 'Unlock'}</span>
+                    </button>
+                  )}
                   {selectedSizes.length > 0 && (
                     <span className="text-[10.5px] bg-pink-100 dark:bg-pink-950 text-pink-700 dark:text-pink-300 px-2 py-0.2 rounded-full font-bold">
                       {selectedSizes.join(', ')}
                     </span>
+                  )}
+                  {selectedSizes.length === 1 && setVariants.length === 1 && (
+                    <button
+                      type="button"
+                      onClick={() => handleAddVariantRowForSize(selectedSizes[0])}
+                      className="text-[10px] px-2 py-0.5 rounded bg-indigo-50 hover:bg-indigo-100 text-indigo-700 dark:bg-slate-800 dark:text-indigo-300 border border-indigo-200 dark:border-slate-700 font-bold flex items-center gap-1 transition-colors"
+                      title="Split this size into multiple color pieces"
+                    >
+                      <Plus className="w-3 h-3" />
+                      <span>+ Color Variant</span>
+                    </button>
                   )}
                 </div>
 
@@ -1055,7 +1236,8 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
 
               <div className="flex flex-wrap gap-1">
                 {PRESET_SIZES.map((sz) => {
-                  const isSelected = selectedSizes.includes(sz);
+                  const isFreeSize = sz === 'Free Size';
+                  const isSelected = selectedSizes.includes(sz) || (isFreeSize && selectedSizes.includes('F SZ'));
                   return (
                     <button
                       type="button"
@@ -1072,6 +1254,107 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
                   );
                 })}
               </div>
+
+              {/* Bunch / Set Breakdown Strip (Option B) */}
+              {setVariants.length > 1 && (
+                <div className="mt-2.5 p-2.5 bg-indigo-50/80 dark:bg-slate-800/80 rounded-xl border border-indigo-200 dark:border-slate-700 space-y-2">
+                  <div className="flex items-center justify-between">
+                    <div className="flex items-center space-x-2">
+                      <span className="text-[11px] font-black text-indigo-900 dark:text-indigo-300 uppercase tracking-wider flex items-center gap-1.5">
+                        <Package className="w-3.5 h-3.5 text-indigo-600" />
+                        Bunch / Set Breakdown ({setVariants.length} Items)
+                      </span>
+                      <span className="text-[10px] bg-indigo-200/80 text-indigo-800 dark:bg-indigo-950 dark:text-indigo-300 font-bold px-2 py-0.2 rounded-full">
+                        Total {setVariants.reduce((sum, v) => sum + (v.quantity || 1), 0)} pcs
+                      </span>
+                    </div>
+                    <span className="text-[10.5px] text-slate-500 font-medium">
+                      Set different color & quantity for each piece in bunch
+                    </span>
+                  </div>
+
+                  <div className="overflow-x-auto rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 max-h-48 overflow-y-auto">
+                    <table className="w-full text-xs text-left">
+                      <thead className="bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 font-bold uppercase text-[10px] sticky top-0 z-10">
+                        <tr>
+                          <th className="py-1 px-2.5 w-16">Size</th>
+                          <th className="py-1 px-2.5">Color</th>
+                          <th className="py-1 px-2.5 w-20 text-center">Qty</th>
+                          <th className="py-1 px-2 text-center w-24">Actions</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                        {setVariants.map((v) => (
+                          <tr key={v.id} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/50">
+                            <td className="py-1 px-2.5 font-bold font-mono text-indigo-600 dark:text-indigo-400">
+                              <span className="px-1.5 py-0.5 bg-indigo-50 dark:bg-indigo-950/80 rounded border border-indigo-200 dark:border-indigo-800 text-[11px]">
+                                {v.size || 'No Size'}
+                              </span>
+                            </td>
+                            <td className="py-1 px-2.5">
+                              <div className="flex items-center space-x-1.5">
+                                <input
+                                  type="text"
+                                  value={v.color}
+                                  onChange={(e) => handleVariantColorChange(v.id, e.target.value)}
+                                  placeholder="e.g. Red, Blue, Navy"
+                                  className="w-32 px-2 py-0.5 text-xs font-semibold bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded focus:border-indigo-500 focus:outline-none"
+                                />
+                                <div className="hidden sm:flex items-center space-x-1">
+                                  {QUICK_COLORS.slice(0, 5).map(qc => (
+                                    <button
+                                      key={qc}
+                                      type="button"
+                                      onClick={() => handleVariantColorChange(v.id, qc)}
+                                      className={`text-[9px] px-1.5 py-0.5 rounded border transition-colors ${
+                                        v.color.toLowerCase() === qc.toLowerCase()
+                                          ? 'bg-indigo-600 text-white border-indigo-600 font-bold'
+                                          : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400 border-slate-200 dark:border-slate-700 hover:bg-slate-200'
+                                      }`}
+                                    >
+                                      {qc}
+                                    </button>
+                                  ))}
+                                </div>
+                              </div>
+                            </td>
+                            <td className="py-1 px-2.5 text-center">
+                              <input
+                                type="number"
+                                min="1"
+                                value={v.quantity}
+                                onFocus={(e) => e.currentTarget.select()}
+                                onChange={(e) => handleVariantQtyChange(v.id, parseInt(e.target.value) || 1)}
+                                className="w-14 px-1 py-0.5 text-xs font-bold font-mono text-center bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded"
+                              />
+                            </td>
+                            <td className="py-1 px-2 text-center">
+                              <div className="flex items-center justify-center space-x-1">
+                                <button
+                                  type="button"
+                                  onClick={() => handleAddVariantRowForSize(v.size)}
+                                  className="px-1.5 py-0.5 text-[9.5px] font-bold text-indigo-600 hover:text-indigo-800 dark:text-indigo-400 bg-indigo-50 dark:bg-indigo-950 rounded border border-indigo-200 dark:border-indigo-800"
+                                  title="Add another piece/color for this size"
+                                >
+                                  + Color
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleRemoveVariantRow(v.id)}
+                                  className="p-0.5 text-slate-400 hover:text-rose-600 rounded"
+                                  title="Remove this item"
+                                >
+                                  <X className="w-3.5 h-3.5" />
+                                </button>
+                              </div>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              )}
             </div>
 
             {/* SECTION 5: Compact Split Row — Left: Season, Alert, Speed Dial | Right: GST */}
@@ -1110,14 +1393,14 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
                     <button
                       type="button"
                       onClick={() => setIsMinStockLocked(!isMinStockLocked)}
-                      className={`text-[9px] flex items-center gap-0.5 px-1 py-0.2 rounded font-bold transition-colors ${
+                      className={`text-[9px] flex items-center gap-0.5 px-1 py-0.2 rounded font-bold transition-colors border ${
                         isMinStockLocked
-                          ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-300'
-                          : 'bg-slate-100 text-slate-500'
+                          ? 'border-rose-300 dark:border-rose-800 bg-rose-100 text-rose-700 dark:bg-rose-950/80 dark:text-rose-300'
+                          : 'border-emerald-300 dark:border-emerald-800 bg-emerald-100 text-emerald-700 dark:bg-emerald-950/80 dark:text-emerald-300'
                       }`}
                       title="Keep Low Stock Alert limit locked until modal is closed"
                     >
-                      {isMinStockLocked ? <Lock className="w-2.5 h-2.5" /> : <Unlock className="w-2.5 h-2.5" />}
+                      {isMinStockLocked ? <Lock className="w-2.5 h-2.5 text-rose-600 dark:text-rose-400" /> : <Unlock className="w-2.5 h-2.5 text-emerald-600 dark:text-emerald-400" />}
                       <span>{isMinStockLocked ? 'Locked' : 'Unlock'}</span>
                     </button>
                   </div>

@@ -80,8 +80,19 @@ export function parseProductStyleCode(
 }
 
 export function formatSizeAndColor(size?: string, color?: string): string {
-  const s = (size || '').trim();
+  let s = (size || '').trim();
   const c = (color || '').trim();
+
+  // Strip 'Standard' and other empty-placeholders
+  if (s.toLowerCase() === 'standard' || s.toLowerCase() === 'no size' || s.toLowerCase() === 'none' || s.toLowerCase() === 'nan' || s.toLowerCase() === '-') {
+    s = '';
+  }
+
+  // Format Free Size to compact 'F SZ' on barcode labels
+  if (s.toLowerCase() === 'free size' || s.toLowerCase() === 'freesize' || s.toLowerCase() === 'fs') {
+    s = 'F SZ';
+  }
+
   if (s && c) return `${s} : ${c}`;
   if (s) return s;
   if (c) return c;

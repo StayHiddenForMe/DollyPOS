@@ -21,6 +21,7 @@ import {
 } from 'lucide-react';
 import { formatINR, formatISTDate } from '../utils/formatters';
 import { ThermalReceiptView } from '../components/billing/ThermalReceiptView';
+import { CustomDateRangePicker } from '../components/common/CustomDateRangePicker';
 
 export const BillsPage: React.FC = () => {
   const { isOwner } = useAuthStore();
@@ -38,6 +39,7 @@ export const BillsPage: React.FC = () => {
   const [filterStartDate, setFilterStartDate] = useState('');
   const [filterEndDate, setFilterEndDate] = useState('');
   const [exportingType, setExportingType] = useState<'RANGE' | 'ALL' | null>(null);
+  const [billTypeFilter, setBillTypeFilter] = useState<'ALL' | 'REGULAR' | 'EXCHANGE' | 'HAS_RETURNS'>('ALL');
 
   const handleExportExcel = async (allTime: boolean = false) => {
     if (exportingType) return;
@@ -88,6 +90,25 @@ export const BillsPage: React.FC = () => {
     e.preventDefault();
     fetchInvoices();
   };
+
+  const regularCount = invoices.filter(
+    (i) => i.discount_type !== 'RETURN_EXCHANGE' && (!i.return_vouchers || i.return_vouchers.length === 0)
+  ).length;
+  const exchangeCount = invoices.filter((i) => i.discount_type === 'RETURN_EXCHANGE').length;
+  const hasReturnsCount = invoices.filter((i) => i.return_vouchers && i.return_vouchers.length > 0).length;
+
+  const filteredInvoices = invoices.filter((inv) => {
+    if (billTypeFilter === 'REGULAR') {
+      return inv.discount_type !== 'RETURN_EXCHANGE' && (!inv.return_vouchers || inv.return_vouchers.length === 0);
+    }
+    if (billTypeFilter === 'EXCHANGE') {
+      return inv.discount_type === 'RETURN_EXCHANGE';
+    }
+    if (billTypeFilter === 'HAS_RETURNS') {
+      return inv.return_vouchers && inv.return_vouchers.length > 0;
+    }
+    return true;
+  });
 
   const handleViewReceipt = async (inv: Invoice) => {
     setSelectedInvoice(inv);
@@ -172,24 +193,19 @@ export const BillsPage: React.FC = () => {
             />
           </form>
 
-          {/* Date Range Inputs */}
-          <div className="flex items-center space-x-1 bg-slate-50 dark:bg-slate-800 p-1 rounded-xl border border-slate-200 dark:border-slate-700 text-xs">
-            <input
-              type="date"
-              value={filterStartDate}
-              onChange={(e) => setFilterStartDate(e.target.value)}
-              className="px-2 py-1 bg-transparent text-slate-700 dark:text-slate-300 font-mono text-xs focus:outline-none"
-              title="Filter Start Date"
-            />
-            <span className="text-slate-400">to</span>
-            <input
-              type="date"
-              value={filterEndDate}
-              onChange={(e) => setFilterEndDate(e.target.value)}
-              className="px-2 py-1 bg-transparent text-slate-700 dark:text-slate-300 font-mono text-xs focus:outline-none"
-              title="Filter End Date"
-            />
-          </div>
+          {/* Custom Date Range Picker */}
+          <CustomDateRangePicker
+            startDate={filterStartDate}
+            endDate={filterEndDate}
+            onChange={(s, e) => {
+              setFilterStartDate(s);
+              setFilterEndDate(e);
+            }}
+            onApply={fetchInvoices}
+            loading={loading}
+            showApplyButton={false}
+            align="auto"
+          />
 
           <select
             value={limit}
@@ -233,6 +249,71 @@ export const BillsPage: React.FC = () => {
         </div>
       </div>
 
+      {/* Subheader: Quick Filter Tabs */}
+      <div className="px-4 py-2 bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between text-xs shrink-0">
+        <div className="flex items-center space-x-2">
+          <span className="font-bold text-slate-400 uppercase text-[10px] tracking-wider mr-1">Filter Bills:</span>
+
+          <button
+            onClick={() => setBillTypeFilter('ALL')}
+            className={`px-3 py-1.5 rounded-xl font-bold transition-all flex items-center space-x-1.5 ${
+              billTypeFilter === 'ALL'
+                ? 'bg-slate-900 text-white dark:bg-white dark:text-slate-900 shadow-xs'
+                : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400 hover:bg-slate-200'
+            }`}
+          >
+            <span>All Bills</span>
+            <span className="px-1.5 py-0.2 rounded-full text-[10px] bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-300 font-mono">
+              {invoices.length}
+            </span>
+          </button>
+
+          <button
+            onClick={() => setBillTypeFilter('REGULAR')}
+            className={`px-3 py-1.5 rounded-xl font-bold transition-all flex items-center space-x-1.5 ${
+              billTypeFilter === 'REGULAR'
+                ? 'bg-slate-900 text-white dark:bg-white dark:text-slate-900 shadow-xs'
+                : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400 hover:bg-slate-200'
+            }`}
+          >
+            <span>Regular</span>
+            <span className="px-1.5 py-0.2 rounded-full text-[10px] bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-300 font-mono">
+              {regularCount}
+            </span>
+          </button>
+
+          <button
+            onClick={() => setBillTypeFilter('EXCHANGE')}
+            className={`px-3 py-1.5 rounded-xl font-bold transition-all flex items-center space-x-1.5 ${
+              billTypeFilter === 'EXCHANGE'
+                ? 'bg-purple-600 text-white shadow-md shadow-purple-600/30'
+                : 'bg-purple-50 dark:bg-purple-950/40 text-purple-700 dark:text-purple-300 hover:bg-purple-100'
+            }`}
+          >
+            <RotateCcw className="w-3.5 h-3.5" />
+            <span>EXC</span>
+            <span className="px-1.5 py-0.2 rounded-full text-[10px] bg-purple-200 dark:bg-purple-900/60 text-purple-800 dark:text-purple-200 font-mono">
+              {exchangeCount}
+            </span>
+          </button>
+
+          <button
+            onClick={() => setBillTypeFilter('HAS_RETURNS')}
+            className={`px-3 py-1.5 rounded-xl font-bold transition-all flex items-center space-x-1.5 ${
+              billTypeFilter === 'HAS_RETURNS'
+                ? 'bg-amber-600 text-white shadow-md shadow-amber-600/30'
+                : 'bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300 hover:bg-amber-100'
+            }`}
+          >
+            <ArrowUpDown className="w-3.5 h-3.5" />
+            <span>RTN</span>
+            <span className="px-1.5 py-0.2 rounded-full text-[10px] bg-amber-200 dark:bg-amber-900/60 text-amber-800 dark:text-amber-200 font-mono">
+              {hasReturnsCount}
+            </span>
+          </button>
+        </div>
+      </div>
+
       {/* Main Table Container */}
       <div className="flex-1 overflow-y-auto p-4">
         <div className="bg-white dark:bg-slate-900 rounded-2xl shadow-xs border border-slate-200 dark:border-slate-800 overflow-hidden">
@@ -255,12 +336,12 @@ export const BillsPage: React.FC = () => {
                 <tr>
                   <td colSpan={8} className="text-center py-12 text-slate-400">Loading bills...</td>
                 </tr>
-              ) : invoices.length === 0 ? (
+              ) : filteredInvoices.length === 0 ? (
                 <tr>
                   <td colSpan={8} className="text-center py-12 text-slate-400">No invoices found matching criteria</td>
                 </tr>
               ) : (
-                invoices.map((inv) => {
+                filteredInvoices.map((inv) => {
                   return (
                     <tr 
                       key={inv.id}
@@ -268,9 +349,21 @@ export const BillsPage: React.FC = () => {
                         inv.is_cancelled ? 'opacity-60 bg-rose-50/10 line-through' : ''
                       }`}
                     >
-                      {/* Bill No */}
+                      {/* Bill No with clean compact (exc / rtn) tags */}
                       <td className="py-3 px-4 font-mono font-bold text-slate-800 dark:text-white">
-                        {inv.bill_number}
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <span>{inv.bill_number}</span>
+                          {inv.discount_type === 'RETURN_EXCHANGE' && (
+                            <span className="px-1.5 py-0.5 rounded text-[10px] font-black uppercase bg-purple-100 text-purple-700 dark:bg-purple-900/50 dark:text-purple-300 border border-purple-200 dark:border-purple-800">
+                              EXC
+                            </span>
+                          )}
+                          {inv.return_vouchers && inv.return_vouchers.length > 0 && (
+                            <span className="px-1.5 py-0.5 rounded text-[10px] font-black uppercase bg-amber-100 text-amber-700 dark:bg-amber-900/50 dark:text-amber-300 border border-amber-200 dark:border-amber-800">
+                              RTN
+                            </span>
+                          )}
+                        </div>
                       </td>
 
                       {/* Date & Time in IST */}

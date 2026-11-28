@@ -1,3 +1,4 @@
+import { CustomDateRangePicker } from '../components/common/CustomDateRangePicker';
 import React, { useState, useEffect } from 'react';
 import api from '../utils/api';
 import { Expense } from '../types';
@@ -241,25 +242,19 @@ export const ExpensePage: React.FC = () => {
 
         {/* Custom Date Range Pickers (if Custom Range selected) */}
         {period === 'custom' && (
-          <div className="flex items-center space-x-2 bg-pink-50/60 dark:bg-pink-950/20 p-1 px-2.5 rounded-xl border border-pink-200 dark:border-pink-800 animate-in fade-in duration-150">
-            <div className="flex items-center space-x-1">
-              <span className="text-[11px] font-bold text-slate-500">From:</span>
-              <input
-                type="date"
-                value={startDate}
-                onChange={(e) => setStartDate(e.target.value)}
-                className="px-2 py-1 bg-white dark:bg-slate-800 border rounded-lg text-xs font-mono font-semibold text-slate-800 dark:text-white focus:outline-none focus:border-pink-500"
-              />
-            </div>
-            <div className="flex items-center space-x-1">
-              <span className="text-[11px] font-bold text-slate-500">To:</span>
-              <input
-                type="date"
-                value={endDate}
-                onChange={(e) => setEndDate(e.target.value)}
-                className="px-2 py-1 bg-white dark:bg-slate-800 border rounded-lg text-xs font-mono font-semibold text-slate-800 dark:text-white focus:outline-none focus:border-pink-500"
-              />
-            </div>
+          <div className="animate-in fade-in duration-150">
+            <CustomDateRangePicker
+              startDate={startDate}
+              endDate={endDate}
+              onChange={(s, e) => {
+                setStartDate(s);
+                setEndDate(e);
+              }}
+              onApply={fetchExpenses}
+              loading={loading}
+              showApplyButton={false}
+              align="auto"
+            />
           </div>
         )}
 

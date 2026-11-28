@@ -23,6 +23,7 @@ from app.models.return_order import ReturnOrder, ReturnItem
 from app.models.lost_demand import LostDemand
 from app.services.backup_service import backup_service
 from app.core.audit import log_action
+from app.api.inventory_router import generate_next_daily_barcode
 
 router = APIRouter(prefix="/mobile", tags=["Mobile App API (Optimized & Read-Only)"])
 
@@ -463,8 +464,7 @@ def add_product_from_mobile(
     # Generate barcode if empty
     barcode = (req.barcode or "").strip()
     if not barcode:
-        # Unique 13-digit EAN style barcode
-        barcode = f"890{int(time.time()) % 100000000:08d}{random.randint(10, 99)}"
+        barcode = generate_next_daily_barcode(db)
 
     # Check barcode uniqueness
     existing = db.query(Product).filter(Product.barcode == barcode).first()

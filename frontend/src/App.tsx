@@ -6,6 +6,7 @@ import { useSettingStore } from './store/settingStore';
 import { Navbar } from './components/layout/Navbar';
 import { Sidebar } from './components/layout/Sidebar';
 import { Statusbar } from './components/layout/Statusbar';
+import { TopLoadingBar } from './components/layout/TopLoadingBar';
 
 import { LoginPage } from './pages/LoginPage';
 import { BillingPage } from './pages/BillingPage';
@@ -13,7 +14,7 @@ import { BillsPage } from './pages/BillsPage';
 import { InventoryPage } from './pages/InventoryPage';
 import { DefectiveStockPage } from './pages/DefectiveStockPage';
 import { BarcodePage } from './pages/BarcodePage';
-import { PurchasePage } from './pages/PurchasePage';
+
 import { VendorPage } from './pages/VendorPage';
 import { CustomerPage } from './pages/CustomerPage';
 import { ReturnsPage } from './pages/ReturnsPage';
@@ -46,6 +47,7 @@ const ProtectedLayout: React.FC = () => {
 
   return (
     <div className="h-screen w-screen flex flex-col bg-slate-100 dark:bg-slate-950 text-slate-900 dark:text-slate-100 overflow-hidden font-sans">
+      <TopLoadingBar />
       <Navbar />
       <div className="flex-1 flex overflow-hidden min-h-0">
         <Sidebar />
@@ -61,7 +63,7 @@ const ProtectedLayout: React.FC = () => {
             <Route path="/damaged-stock" element={cashierGuard(<DefectiveStockPage />)} />
             <Route path="/procurement" element={cashierGuard(<ProcurementPlannerPage />)} />
             <Route path="/barcode" element={cashierGuard(<BarcodePage />)} />
-            <Route path="/purchases" element={cashierGuard(<PurchasePage />)} />
+            <Route path="/purchases" element={<Navigate to="/vendors" replace />} />
             <Route path="/vendors" element={cashierGuard(<VendorPage />)} />
             <Route path="/customers" element={cashierGuard(<CustomerPage />)} />
             <Route path="/expenses" element={cashierGuard(<ExpensePage />)} />

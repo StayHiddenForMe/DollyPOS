@@ -14,14 +14,6 @@ def load_environment_files():
     backend_base = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
     candidates.append(os.path.join(backend_base, ".env"))
     candidates.append(os.path.join(backend_base, "backend", ".env"))
-    
-    local_app_data = os.environ.get("LOCALAPPDATA")
-    if local_app_data:
-        candidates.append(os.path.join(local_app_data, "DollyPOS", ".env"))
-        
-    user_profile = os.environ.get("USERPROFILE", os.path.expanduser("~"))
-    candidates.append(os.path.join(user_profile, "DollyPOS_Backups", ".env"))
-    candidates.append(os.path.join(user_profile, ".dollypos.env"))
 
     for env_path in candidates:
         if os.path.isfile(env_path):
@@ -42,14 +34,15 @@ def load_environment_files():
 load_environment_files()
 
 class Settings(BaseSettings):
-    PROJECT_NAME: str = "Dolly POS - Dolly Toys and Kids Wear"
-    VERSION: str = "1.0.0"
+    PROJECT_NAME: str = "Dolly POS - Dolly Toys & Kids Wear"
+    VERSION: str = "2.5.0"
+    PORT: int = 8000
     API_V1_STR: str = "/api/v1"
     
-    # Database Settings
+    # Database Settings (Isolated Sandbox)
     DB_USER: str = "postgres"
     DB_PASSWORD: str = "somesh123"
-    DB_HOST: str = "localhost"
+    DB_HOST: str = "127.0.0.1"
     DB_PORT: str = "5432"
     DB_NAME: str = "dollytoyskidswear"
     

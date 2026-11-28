@@ -183,6 +183,9 @@ export interface Invoice {
   is_cancelled: boolean;
   is_gift_receipt: boolean;
   notes?: string;
+  return_vouchers?: string[];
+  exchange_return_number?: string;
+  exchange_orig_bill_number?: string;
   created_at: string;
   items: InvoiceItem[];
   payments: Payment[];
@@ -328,6 +331,7 @@ export interface Vendor {
   bank_ifsc?: string;
   bank_holder_name?: string;
   vendor_upi_id?: string;
+  opening_due?: number;
   outstanding_due: number;
   is_active: boolean;
   created_at: string;

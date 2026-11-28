@@ -1,3 +1,4 @@
+import { CustomDateRangePicker } from '../components/common/CustomDateRangePicker';
 import React, { useState, useEffect, useRef } from 'react';
 import { useAuthStore } from '../store/authStore';
 import { useSettingStore } from '../store/settingStore';
@@ -380,29 +381,22 @@ export const DashboardPage: React.FC = () => {
                   ))}
                 </div>
 
-                {/* Custom Date Inputs */}
+                {/* Custom Date Range Picker */}
                 {selectedRange === 'CUSTOM' && (
-                  <div className="flex items-center space-x-1.5 bg-pink-50/60 dark:bg-pink-950/20 p-1 px-2.5 rounded-xl border border-pink-200 dark:border-pink-800 text-xs animate-in fade-in duration-150">
-                    <input
-                      type="date"
-                      value={customStartDate}
-                      onChange={(e) => setCustomStartDate(e.target.value)}
-                      className="bg-white dark:bg-slate-800 border rounded-lg px-2 py-0.5 text-xs font-mono"
+                  <div className="animate-in fade-in duration-150">
+                    <CustomDateRangePicker
+                      startDate={customStartDate}
+                      endDate={customEndDate}
+                      onChange={(s, e) => {
+                        setCustomStartDate(s);
+                        setCustomEndDate(e);
+                      }}
+                      onApply={() => fetchDashboardMetrics('CUSTOM', customStartDate, customEndDate)}
+                      loading={loading}
+                      showApplyButton={true}
+                      compact={true}
+                      align="auto"
                     />
-                    <span className="text-[10px] text-slate-400 font-bold">to</span>
-                    <input
-                      type="date"
-                      value={customEndDate}
-                      onChange={(e) => setCustomEndDate(e.target.value)}
-                      className="bg-white dark:bg-slate-800 border rounded-lg px-2 py-0.5 text-xs font-mono"
-                    />
-                    <button
-                      onClick={() => fetchDashboardMetrics('CUSTOM', customStartDate, customEndDate)}
-                      disabled={!customStartDate}
-                      className="px-2.5 py-1 bg-pink-600 hover:bg-pink-500 text-white font-bold rounded-lg text-xs shadow-xs disabled:opacity-50"
-                    >
-                      Apply
-                    </button>
                   </div>
                 )}
               </div>

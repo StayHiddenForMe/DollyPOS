@@ -5,9 +5,10 @@ from app.schemas.vendor_schema import VendorBase, VendorCreate, VendorUpdate, Ve
 from app.schemas.purchase_schema import PurchaseCreate, PurchaseOut, PurchaseItemCreate, PurchaseItemOut
 from app.schemas.customer_schema import CustomerBase, CustomerCreate, CustomerUpdate, CustomerOut, CustomerLedgerEntryCreate, CustomerLedgerEntryOut
 from app.schemas.billing_schema import InvoiceCreate, InvoiceOut, InvoiceItemCreate, InvoiceItemOut, PaymentCreate, PaymentOut, HeldBillSummary
-from app.schemas.return_schema import ReturnOrderCreate, ReturnOrderOut, ReturnItemCreate, ReturnItemOut
+from app.schemas.return_schema import ReturnOrderCreate, ReturnOrderOut, ReturnItemCreate, ReturnItemOut, ExchangeItemOut
 from app.schemas.expense_schema import ExpenseBase, ExpenseCreate, ExpenseUpdate, ExpenseOut, ExpenseSummary
 from app.schemas.settings_schema import StoreSettingsBase, StoreSettingsUpdate, StoreSettingsOut
+from app.schemas.accounting_schema import FixedAssetCreateRequest, CapitalTransactionCreateRequest, YearEndClosingRequest
 
 __all__ = [
     "UserBase", "UserCreate", "UserUpdate", "UserOut", "Token", "LoginRequest",
@@ -17,7 +18,8 @@ __all__ = [
     "PurchaseCreate", "PurchaseOut", "PurchaseItemCreate", "PurchaseItemOut",
     "CustomerBase", "CustomerCreate", "CustomerUpdate", "CustomerOut", "CustomerLedgerEntryCreate", "CustomerLedgerEntryOut",
     "InvoiceCreate", "InvoiceOut", "InvoiceItemCreate", "InvoiceItemOut", "PaymentCreate", "PaymentOut", "HeldBillSummary",
-    "ReturnOrderCreate", "ReturnOrderOut", "ReturnItemCreate", "ReturnItemOut",
+    "ReturnOrderCreate", "ReturnOrderOut", "ReturnItemCreate", "ReturnItemOut", "ExchangeItemOut",
     "ExpenseBase", "ExpenseCreate", "ExpenseUpdate", "ExpenseOut", "ExpenseSummary",
-    "StoreSettingsBase", "StoreSettingsUpdate", "StoreSettingsOut"
+    "StoreSettingsBase", "StoreSettingsUpdate", "StoreSettingsOut",
+    "FixedAssetCreateRequest", "CapitalTransactionCreateRequest", "YearEndClosingRequest"
 ]

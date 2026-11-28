@@ -112,6 +112,9 @@ class InvoiceOut(BaseModel):
     is_cancelled: bool
     is_gift_receipt: bool
     notes: Optional[str] = None
+    return_vouchers: List[str] = []
+    exchange_return_number: Optional[str] = None
+    exchange_orig_bill_number: Optional[str] = None
     created_at: datetime
     items: List[InvoiceItemOut] = []
     payments: List[PaymentOut] = []

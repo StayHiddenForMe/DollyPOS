@@ -33,6 +33,7 @@ import { formatINR, formatDisplayName } from '../utils/formatters';
 import { ProductFormModal } from '../components/inventory/ProductFormModal';
 import { LabelPreviewModal } from '../components/barcode/LabelPreviewModal';
 import { PriceHistoryModal } from '../components/inventory/PriceHistoryModal';
+import { DeletedProductsModal } from '../components/inventory/DeletedProductsModal';
 
 type SortField = 'id' | 'name' | 'size' | 'cost' | 'selling_price' | 'stock' | 'barcode';
 type SortOrder = 'asc' | 'desc';
@@ -87,6 +88,7 @@ export const InventoryPage: React.FC = () => {
   const [editingProduct, setEditingProduct] = useState<Product | null>(null);
   const [labelProduct, setLabelProduct] = useState<Product | null>(null);
   const [historyProduct, setHistoryProduct] = useState<Product | null>(null);
+  const [isDeletedModalOpen, setIsDeletedModalOpen] = useState(false);
 
   // Inline Speed Dial Quick Edit
   const [editingSpeedDialId, setEditingSpeedDialId] = useState<number | null>(null);
@@ -414,7 +416,7 @@ export const InventoryPage: React.FC = () => {
             className="px-4 py-2 rounded-xl bg-pink-600 hover:bg-pink-500 text-white font-bold text-xs flex items-center space-x-1.5 shadow-md shadow-pink-600/20 transition-all active:scale-95"
           >
             <Plus className="w-4 h-4" />
-            <span>Add Kids Product (Continuous Mode)</span>
+            <span>Add Kids Product</span>
           </button>
         </div>
       </div>
@@ -556,7 +558,13 @@ export const InventoryPage: React.FC = () => {
                     {renderSortIcon('stock')}
                   </div>
                 </th>
-                <th className="py-2.5 px-3 text-center w-28">Actions</th>
+                <th
+                  onClick={() => setIsDeletedModalOpen(true)}
+                  className="py-2.5 px-3 text-center w-28 cursor-pointer select-none hover:text-pink-600 dark:hover:text-pink-400 transition-colors"
+                  title="Click to view & restore deleted products"
+                >
+                  Actions
+                </th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
@@ -840,6 +848,16 @@ export const InventoryPage: React.FC = () => {
           onClose={() => setHistoryProduct(null)}
         />
       )}
+
+      {/* Deleted Products Trash & Restore Modal */}
+      <DeletedProductsModal
+        isOpen={isDeletedModalOpen}
+        onClose={() => setIsDeletedModalOpen(false)}
+        onRestoreSuccess={() => {
+          fetchProducts();
+          fetchAllColors();
+        }}
+      />
     </div>
   );
 };

@@ -39,6 +39,11 @@ class ProductBase(BaseModel):
 class ProductCreate(ProductBase):
     pass
 
+class ProductVariantItem(BaseModel):
+    size: str
+    color: Optional[str] = None
+    quantity: int = 1
+
 class ProductMultiSizeCreate(BaseModel):
     base_barcode: Optional[str] = None
     name: str
@@ -48,7 +53,8 @@ class ProductMultiSizeCreate(BaseModel):
     brand: Optional[str] = None
     gender: Optional[str] = "Unisex"
     age_group: Optional[str] = None
-    sizes: List[str]  # e.g. ["22", "24", "26", "28"]
+    sizes: Optional[List[str]] = None  # e.g. ["22", "24", "26", "28"]
+    variants: Optional[List[ProductVariantItem]] = None  # Specific size + color + quantity set variants
     color: Optional[str] = None
     fabric: Optional[str] = None
     season: Optional[str] = "All-Season"

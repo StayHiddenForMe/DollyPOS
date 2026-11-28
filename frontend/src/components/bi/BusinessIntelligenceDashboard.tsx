@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { useAdvisorStore, BISubTab } from '../../store/advisorStore';
 import { formatINR } from '../../utils/formatters';
+import api from '../../utils/api';
 import {
   Layers,
   BarChart3,
@@ -15,10 +16,12 @@ import {
   Sparkles,
   FolderTree,
   Printer,
-  Download
+  Download,
+  FileSpreadsheet
 } from 'lucide-react';
 import { SubcategoryProductsModal } from './SubcategoryProductsModal';
 import { printValuationReport } from '../../utils/printValuationReport';
+import { SeasonalDemandIntelligence } from './SeasonalDemandIntelligence';
 
 export const BusinessIntelligenceDashboard: React.FC = () => {
   const {
@@ -34,6 +37,30 @@ export const BusinessIntelligenceDashboard: React.FC = () => {
   } = useAdvisorStore();
 
   const [expandedValuationCategories, setExpandedValuationCategories] = useState<Record<number, boolean>>({});
+  const [isExportingValuationExcel, setIsExportingValuationExcel] = useState(false);
+
+  const handleExportValuationExcel = async () => {
+    try {
+      setIsExportingValuationExcel(true);
+      const res = await api.get('/bi/inventory-valuation/export-excel', {
+        responseType: 'blob'
+      });
+      const url = window.URL.createObjectURL(new Blob([res.data]));
+      const link = document.createElement('a');
+      link.href = url;
+      const now = new Date();
+      const dateStr = now.toISOString().slice(0, 10);
+      link.setAttribute('download', `DollyToys_Inventory_Valuation_${dateStr}.xlsx`);
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+    } catch (err) {
+      console.error('Failed to export valuation excel', err);
+      alert('Failed to generate valuation Excel report.');
+    } finally {
+      setIsExportingValuationExcel(false);
+    }
+  };
   const [expandedMatrixCategories, setExpandedMatrixCategories] = useState<Record<number, boolean>>({});
   const [productRankView, setProductRankView] = useState<'REVENUE' | 'UNITS' | 'DEAD_STOCK' | 'OUT_OF_STOCK'>('REVENUE');
   const [selectedSubcategory, setSelectedSubcategory] = useState<{
@@ -65,63 +92,52 @@ export const BusinessIntelligenceDashboard: React.FC = () => {
     { id: 'this_year', label: 'This Year' },
   ];
 
-  // Only 3 sub-tabs with single clean icon and no emojis in label
-  const subTabs = [
-    { id: 'VALUATION', label: 'Inventory Asset Valuation', icon: Layers },
-    { id: 'CATEGORIES', label: 'Category & Subcategory Matrix', icon: BarChart3 },
-    { id: 'PERFORMANCE', label: 'Product Performance & Movement', icon: TrendingUp },
-  ];
+
 
   return (
     <div className="flex-1 flex flex-col min-h-0 bg-slate-50 dark:bg-slate-900/50 rounded-2xl border border-slate-200 dark:border-slate-800 p-4 space-y-4 overflow-hidden">
-      {/* Top Header & Sub-Tabs Navigation */}
-      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 dark:border-slate-800 pb-3">
-        {/* Navigation Pills (Single icon + clean text) */}
-        <div className="flex items-center space-x-1.5 overflow-x-auto max-w-full">
-          {subTabs.map(tab => (
-            <button
-              key={tab.id}
-              onClick={() => setBiActiveSubTab(tab.id as BISubTab)}
-              className={`flex items-center space-x-2 px-3.5 py-1.5 rounded-xl text-xs font-bold transition-all whitespace-nowrap active:scale-95 ${
-                biActiveSubTab === tab.id
-                  ? 'bg-indigo-600 text-white shadow-md shadow-indigo-600/30'
-                  : 'bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:text-indigo-600 dark:hover:text-indigo-400 border border-slate-200 dark:border-slate-700'
-              }`}
-            >
-              <tab.icon className="w-3.5 h-3.5" />
-              <span>{tab.label}</span>
-            </button>
-          ))}
-        </div>
-
-        {/* Period Selector (for period-based tabs) */}
-        {biActiveSubTab !== 'VALUATION' && (
-          <div className="flex items-center space-x-1.5 bg-white dark:bg-slate-800 p-1 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-bold">
-            {periodOptions.map(p => (
-              <button
-                key={p.id}
-                onClick={() => setBiPeriod(p.id)}
-                className={`px-2.5 py-1 rounded-lg transition-all ${
-                  biPeriod === p.id
-                    ? 'bg-indigo-600 text-white shadow-xs'
-                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
-                }`}
-              >
-                {p.label}
-              </button>
-            ))}
+      {/* Compact View Control Strip (Sub-tabs unified into top single row) */}
+      {biActiveSubTab !== 'SEASONAL' && (
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 dark:border-slate-800 pb-2.5">
+          <div className="flex items-center space-x-2">
+            <span className="text-xs font-black uppercase tracking-wider text-slate-700 dark:text-slate-300">
+              {biActiveSubTab === 'VALUATION' && '📦 Inventory Asset Valuation'}
+              {biActiveSubTab === 'CATEGORIES' && '📊 Category & Subcategory Profitability Matrix'}
+              {biActiveSubTab === 'PERFORMANCE' && '⚡ Product Movement & Performance Quadrants'}
+            </span>
           </div>
-        )}
 
-        <button
-          onClick={() => fetchBIData(true)}
-          disabled={biLoading}
-          className="px-3 py-1.5 rounded-xl bg-indigo-50 dark:bg-indigo-950/60 border border-indigo-200 dark:border-indigo-800 text-indigo-600 dark:text-indigo-400 text-xs font-bold flex items-center space-x-1.5 hover:bg-indigo-100 transition-all active:scale-95 disabled:opacity-60"
-        >
-          <RotateCw className={`w-3.5 h-3.5 ${biLoading ? 'animate-spin' : ''}`} />
-          <span>{biLoading ? 'Calculating...' : 'Recalculate BI'}</span>
-        </button>
-      </div>
+          <div className="flex items-center space-x-2">
+            {/* Period Selector (for period-based tabs) */}
+            {biActiveSubTab !== 'VALUATION' && (
+              <div className="flex items-center space-x-1.5 bg-white dark:bg-slate-800 p-1 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-bold">
+                {periodOptions.map(p => (
+                  <button
+                    key={p.id}
+                    onClick={() => setBiPeriod(p.id)}
+                    className={`px-2.5 py-1 rounded-lg transition-all ${
+                      biPeriod === p.id
+                        ? 'bg-indigo-600 text-white shadow-xs'
+                        : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                    }`}
+                  >
+                    {p.label}
+                  </button>
+                ))}
+              </div>
+            )}
+
+            <button
+              onClick={() => fetchBIData(true)}
+              disabled={biLoading}
+              className="px-3 py-1.5 rounded-xl bg-indigo-50 dark:bg-indigo-950/60 border border-indigo-200 dark:border-indigo-800 text-indigo-600 dark:text-indigo-400 text-xs font-bold flex items-center space-x-1.5 hover:bg-indigo-100 transition-all active:scale-95 disabled:opacity-60"
+            >
+              <RotateCw className={`w-3.5 h-3.5 ${biLoading ? 'animate-spin' : ''}`} />
+              <span>{biLoading ? 'Calculating...' : 'Recalculate BI'}</span>
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Main Content Area */}
       <div className="flex-1 overflow-y-auto pr-1">
@@ -136,72 +152,79 @@ export const BusinessIntelligenceDashboard: React.FC = () => {
             {biActiveSubTab === 'VALUATION' && biValuation && (
               <div className="space-y-4">
                 {/* Executive Valuation Cards */}
-                <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-3">
-                  <div className="bg-white dark:bg-slate-800 p-3.5 rounded-xl border border-slate-200 dark:border-slate-700 shadow-xs">
-                    <span className="text-[11px] font-bold text-slate-500 uppercase tracking-wider block">Total SKUs &amp; Units</span>
-                    <div className="mt-1 flex items-baseline justify-between">
-                      <span className="text-xl font-black text-slate-800 dark:text-white">{biValuation.summary.total_skus}</span>
-                      <span className="text-xs font-bold text-indigo-600 dark:text-indigo-400">{biValuation.summary.total_stock_units} pcs</span>
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5">
+                  {/* Card 1: SKUs & Physical Stock */}
+                  <div className="bg-white dark:bg-slate-800 p-4 rounded-2xl border border-slate-200 dark:border-slate-700 shadow-xs flex flex-col justify-between space-y-2">
+                    <span className="text-[11px] font-bold text-slate-500 uppercase tracking-wider block">Total Catalog SKUs &amp; Units</span>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-2xl font-black font-mono text-slate-900 dark:text-white truncate" title={`${biValuation.summary.total_skus} SKUs`}>
+                        {Number(biValuation.summary.total_skus).toLocaleString('en-IN')} <span className="text-xs font-bold text-slate-400 font-sans">SKUs</span>
+                      </span>
+                      <span className="px-2.5 py-1 rounded-full bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 font-mono font-bold text-xs shrink-0">
+                        {Number(biValuation.summary.total_stock_units).toLocaleString('en-IN')} pcs
+                      </span>
                     </div>
+                    <span className="text-[10px] text-slate-400 block">Total physical stock in store</span>
                   </div>
 
-                  <div className="bg-white dark:bg-slate-800 p-3.5 rounded-xl border border-indigo-200 dark:border-indigo-800/60 shadow-xs">
+                  {/* Card 2: Invested Valuation */}
+                  <div className="bg-white dark:bg-slate-800 p-4 rounded-2xl border border-indigo-200 dark:border-indigo-800/60 shadow-xs flex flex-col justify-between space-y-2">
                     <span className="text-[11px] font-bold text-indigo-600 dark:text-indigo-400 uppercase tracking-wider block">Invested Valuation (Cost)</span>
-                    <div className="mt-1">
-                      <span className="text-xl font-black text-indigo-700 dark:text-indigo-300">
-                        {formatINR(biValuation.summary.total_invested_valuation)}
-                      </span>
-                      <span className="text-[10px] text-slate-500 block mt-0.5">At Landed Cost (AVCO)</span>
+                    <div className="text-2xl font-black font-mono text-indigo-700 dark:text-indigo-300 truncate" title={formatINR(biValuation.summary.total_invested_valuation)}>
+                      {formatINR(biValuation.summary.total_invested_valuation)}
                     </div>
+                    <span className="text-[10px] text-indigo-500/80 font-medium block">At Landed Wholesale Cost (AVCO)</span>
                   </div>
 
-                  <div className="bg-white dark:bg-slate-800 p-3.5 rounded-xl border border-slate-200 dark:border-slate-700 shadow-xs">
+                  {/* Card 3: Potential Retail Value */}
+                  <div className="bg-white dark:bg-slate-800 p-4 rounded-2xl border border-slate-200 dark:border-slate-700 shadow-xs flex flex-col justify-between space-y-2">
                     <span className="text-[11px] font-bold text-slate-500 uppercase tracking-wider block">Potential Retail Value</span>
-                    <div className="mt-1">
-                      <span className="text-xl font-black text-slate-800 dark:text-white">
-                        {formatINR(biValuation.summary.total_potential_retail_value)}
-                      </span>
-                      <span className="text-[10px] text-slate-500 block mt-0.5">At Marked Selling Price</span>
+                    <div className="text-2xl font-black font-mono text-slate-900 dark:text-white truncate" title={formatINR(biValuation.summary.total_potential_retail_value)}>
+                      {formatINR(biValuation.summary.total_potential_retail_value)}
                     </div>
+                    <span className="text-[10px] text-slate-400 block">At Marked Selling Price</span>
                   </div>
 
-                  <div className="bg-white dark:bg-slate-800 p-3.5 rounded-xl border border-emerald-200 dark:border-emerald-800/60 shadow-xs">
-                    <span className="text-[11px] font-bold text-emerald-600 dark:text-emerald-400 uppercase tracking-wider block">Unrealized Gross Profit</span>
-                    <div className="mt-1 flex items-baseline justify-between">
-                      <span className="text-xl font-black text-emerald-600 dark:text-emerald-400">
+                  {/* Card 4: Unrealized Gross Profit */}
+                  <div className="bg-white dark:bg-slate-800 p-4 rounded-2xl border border-emerald-200 dark:border-emerald-800/60 shadow-xs flex flex-col justify-between space-y-2">
+                    <span className="text-[11px] font-bold text-emerald-600 dark:text-emerald-400 uppercase tracking-wider block">Unrealized Gross Margin</span>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-2xl font-black font-mono text-emerald-600 dark:text-emerald-400 truncate" title={formatINR(biValuation.summary.unrealized_gross_profit)}>
                         {formatINR(biValuation.summary.unrealized_gross_profit)}
                       </span>
-                      <span className="text-xs font-bold text-emerald-700 bg-emerald-50 dark:bg-emerald-950/60 px-1.5 py-0.5 rounded-md">
+                      <span className="px-2.5 py-1 rounded-full bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 font-mono font-bold text-xs shrink-0">
                         {biValuation.summary.unrealized_margin_pct}%
                       </span>
                     </div>
-                    <span className="text-[10px] text-slate-500 block mt-0.5">Potential shelf margin</span>
+                    <span className="text-[10px] text-emerald-600/80 font-medium block">Potential store shelf margin</span>
                   </div>
 
-                  <div className="bg-white dark:bg-slate-800 p-3.5 rounded-xl border border-amber-200 dark:border-amber-800/60 shadow-xs">
-                    <span className="text-[11px] font-bold text-amber-600 dark:text-amber-400 uppercase tracking-wider block">Dead Stock Trapped</span>
-                    <div className="mt-1 flex items-baseline justify-between">
-                      <span className="text-lg font-black text-amber-600 dark:text-amber-400">
+                  {/* Card 5: Dead Stock Trapped Capital */}
+                  <div className="bg-white dark:bg-slate-800 p-4 rounded-2xl border border-amber-200 dark:border-amber-800/60 shadow-xs flex flex-col justify-between space-y-2">
+                    <span className="text-[11px] font-bold text-amber-600 dark:text-amber-400 uppercase tracking-wider block">Dead Stock Trapped Capital</span>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xl font-black font-mono text-amber-600 dark:text-amber-400 truncate" title={formatINR(biValuation.summary.dead_stock_trapped_capital)}>
                         {formatINR(biValuation.summary.dead_stock_trapped_capital)}
                       </span>
-                      <span className="text-xs font-bold text-amber-700 dark:text-amber-300">
-                        {biValuation.summary.dead_stock_count} items
+                      <span className="px-2.5 py-1 rounded-full bg-amber-50 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300 font-mono font-bold text-xs shrink-0">
+                        {Number(biValuation.summary.dead_stock_count).toLocaleString('en-IN')} items
                       </span>
                     </div>
-                    <span className="text-[10px] text-slate-500 block mt-0.5">Unsold &gt; 180 days</span>
+                    <span className="text-[10px] text-amber-600/80 font-medium block">Unsold for &gt; 180 days</span>
                   </div>
 
-                  <div className="bg-white dark:bg-slate-800 p-3.5 rounded-xl border border-rose-200 dark:border-rose-800/60 shadow-xs">
+                  {/* Card 6: Damaged Inventory Loss */}
+                  <div className="bg-white dark:bg-slate-800 p-4 rounded-2xl border border-rose-200 dark:border-rose-800/60 shadow-xs flex flex-col justify-between space-y-2">
                     <span className="text-[11px] font-bold text-rose-600 dark:text-rose-400 uppercase tracking-wider block">Damaged Inventory Loss</span>
-                    <div className="mt-1 flex items-baseline justify-between">
-                      <span className="text-lg font-black text-rose-600 dark:text-rose-400">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xl font-black font-mono text-rose-600 dark:text-rose-400 truncate" title={formatINR(biValuation.summary.damaged_inventory_loss_val)}>
                         {formatINR(biValuation.summary.damaged_inventory_loss_val)}
                       </span>
-                      <span className="text-xs font-bold text-rose-700 dark:text-rose-300">
-                        {biValuation.summary.damaged_units_count} pcs
+                      <span className="px-2.5 py-1 rounded-full bg-rose-50 dark:bg-rose-950/60 text-rose-700 dark:text-rose-300 font-mono font-bold text-xs shrink-0">
+                        {Number(biValuation.summary.damaged_units_count).toLocaleString('en-IN')} pcs
                       </span>
                     </div>
-                    <span className="text-[10px] text-slate-500 block mt-0.5">Quarantined unsellable</span>
+                    <span className="text-[10px] text-rose-600/80 font-medium block">Quarantined unsellable stock</span>
                   </div>
                 </div>
 
@@ -217,16 +240,25 @@ export const BusinessIntelligenceDashboard: React.FC = () => {
                         Click on any category row to expand and view its subcategories. Subcategories are indented clearly underneath.
                       </p>
                     </div>
-                    <div className="flex items-center space-x-3">
+                    <div className="flex items-center space-x-2">
                       <button
                         onClick={() => printValuationReport(biValuation)}
                         className="flex items-center space-x-1.5 px-3 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold shadow-xs transition-all cursor-pointer"
                         title="Download or Print complete Inventory Asset Valuation PDF report"
                       >
                         <Printer className="w-3.5 h-3.5" />
-                        <span>Download Valuation PDF</span>
+                        <span>Download PDF</span>
                       </button>
-                      <span className="text-xs font-bold text-slate-500 hidden sm:inline">
+                      <button
+                        onClick={handleExportValuationExcel}
+                        disabled={isExportingValuationExcel}
+                        className="flex items-center space-x-1.5 px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-xs transition-all cursor-pointer disabled:opacity-50"
+                        title="Download complete Inventory Asset Valuation in Excel format (.xlsx)"
+                      >
+                        <FileSpreadsheet className="w-3.5 h-3.5" />
+                        <span>{isExportingValuationExcel ? 'Exporting...' : 'Export Excel (.xlsx)'}</span>
+                      </button>
+                      <span className="text-xs font-bold text-slate-500 hidden sm:inline ml-1">
                         {biValuation.category_breakdown.length} Categories
                       </span>
                     </div>
@@ -453,7 +485,18 @@ export const BusinessIntelligenceDashboard: React.FC = () => {
                                 </td>
                                 <td className="py-2.5 px-3 text-right font-black text-slate-800 dark:text-white">{cat.in_stock_qty} pcs</td>
                                 <td className="py-2.5 px-3 text-right font-black text-indigo-600 dark:text-indigo-400">{formatINR(cat.invested_valuation)}</td>
-                                <td className="py-2.5 px-3 text-right font-black text-slate-800 dark:text-white">{cat.units_sold}</td>
+                                <td className="py-2.5 px-3 text-right font-black text-slate-800 dark:text-white">
+                                  {cat.returned_units && cat.returned_units > 0 ? (
+                                    <div className="flex flex-col items-end leading-tight">
+                                      <span>{cat.net_units_sold ?? cat.units_sold}</span>
+                                      <span className="text-[10px] text-amber-600 dark:text-amber-400 font-semibold">
+                                        ({cat.units_sold} sold, {cat.returned_units} ret)
+                                      </span>
+                                    </div>
+                                  ) : (
+                                    cat.units_sold
+                                  )}
+                                </td>
                                 <td className="py-2.5 px-3 text-right font-black text-slate-900 dark:text-white">{formatINR(cat.net_sales)}</td>
                                 <td className="py-2.5 px-3 text-right font-medium text-slate-500">{formatINR(cat.net_cogs)}</td>
                                 <td className={`py-2.5 px-3 text-right font-black ${cat.gross_profit >= 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600'}`}>
@@ -500,10 +543,23 @@ export const BusinessIntelligenceDashboard: React.FC = () => {
                                   </td>
                                   <td className="py-2 px-3 text-right font-bold text-slate-700 dark:text-slate-300">{sub.in_stock_qty} pcs</td>
                                   <td className="py-2 px-3 text-right font-medium text-indigo-600/90">{formatINR(sub.invested_valuation)}</td>
-                                  <td className="py-2 px-3 text-right font-bold text-slate-700 dark:text-slate-300">{sub.units_sold}</td>
+                                  <td className="py-2 px-3 text-right font-bold text-slate-700 dark:text-slate-300">
+                                    {sub.returned_units && sub.returned_units > 0 ? (
+                                      <div className="flex flex-col items-end leading-tight">
+                                        <span>{sub.net_units_sold ?? sub.units_sold}</span>
+                                        <span className="text-[10px] text-amber-600 dark:text-amber-400 font-semibold">
+                                          ({sub.units_sold} sold, {sub.returned_units} ret)
+                                        </span>
+                                      </div>
+                                    ) : (
+                                      sub.units_sold
+                                    )}
+                                  </td>
                                   <td className="py-2 px-3 text-right font-bold text-slate-800 dark:text-white">{formatINR(sub.net_sales)}</td>
                                   <td className="py-2 px-3 text-right">{formatINR(sub.net_cogs)}</td>
-                                  <td className="py-2 px-3 text-right font-bold text-emerald-600/90">{formatINR(sub.gross_profit)}</td>
+                                  <td className={`py-2 px-3 text-right font-bold ${sub.gross_profit >= 0 ? 'text-emerald-600/90 dark:text-emerald-400' : 'text-rose-600'}`}>
+                                    {formatINR(sub.gross_profit)}
+                                  </td>
                                   <td className="py-2 px-3 text-right font-bold">{sub.margin_percent}%</td>
                                   <td className="py-2 px-3 text-right font-bold text-indigo-600/90">{sub.sell_through_rate_pct}%</td>
                                   <td className="py-2 px-3 text-right text-slate-400">-</td>
@@ -519,7 +575,12 @@ export const BusinessIntelligenceDashboard: React.FC = () => {
               </div>
             )}
 
-            {/* 3. PRODUCT PERFORMANCE & MOVEMENT VIEW */}
+            {/* 3. SEASONAL, FESTIVAL & PEAK DEMAND INTELLIGENCE VIEW */}
+            {biActiveSubTab === 'SEASONAL' && (
+              <SeasonalDemandIntelligence />
+            )}
+
+            {/* 4. PRODUCT PERFORMANCE & MOVEMENT VIEW */}
             {biActiveSubTab === 'PERFORMANCE' && biProductPerformance && (
               <div className="space-y-4">
                 {/* Product Quadrants Selector (Clean single icon + text) */}

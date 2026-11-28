@@ -918,6 +918,19 @@ export const ProcurementPlannerPage: React.FC = () => {
               </div>
             </div>
 
+            {/* Critical Priority Notice */}
+            {lowStockData?.total_low_stock_products > (lowStockData?.showing_items_count || 0) && (
+              <div className="flex items-center justify-between px-3.5 py-1.5 bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 rounded-xl text-xs text-amber-800 dark:text-amber-300">
+                <span className="font-semibold flex items-center gap-1.5">
+                  <AlertTriangle className="w-3.5 h-3.5 text-amber-500" />
+                  Showing top {lowStockData?.showing_items_count} urgent reorder priorities ({(lowStockData?.total_low_stock_products || 0).toLocaleString('en-IN')} total store low-stock items)
+                </span>
+                <span className="font-mono text-[11px] text-amber-700/80 dark:text-amber-400">
+                  Storewide Low Units: +{(lowStockData?.total_units_to_order || 0).toLocaleString('en-IN')} pcs
+                </span>
+              </div>
+            )}
+
             {/* Vendor Groups List */}
             <div className="flex-1 overflow-y-auto space-y-3 pt-1">
               {processedGroups.length === 0 ? (

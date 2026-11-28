@@ -434,7 +434,7 @@ export const BillingPage: React.FC = () => {
           {/* Bill Financial Summary */}
           {(() => {
             const extraCharges = computeExtraCharges(subtotal(), discountVal(), selectedTenderMode, settings);
-            const livePayable = Math.max(0, Math.round(subtotal() - discountVal() + taxAmount() + extraCharges.totalCharges));
+            const livePayable = Math.max(0, Math.round((subtotal() - discountVal() + taxAmount() + extraCharges.totalCharges) * 100) / 100);
 
             return (
               <div className="bg-white dark:bg-slate-900 p-4 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-xs flex-1 flex flex-col justify-between space-y-3">

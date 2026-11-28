@@ -279,11 +279,7 @@ export const SettingsPage: React.FC = () => {
     setTestHubResult(null);
   };
 
-  useEffect(() => {
-    if (activeTab === 'MOBILE') {
-      fetchMobileInfo();
-    }
-  }, [activeTab]);
+
 
   const handleTriggerSyncNow = async () => {
     setIsSyncingHub(true);
@@ -389,13 +385,23 @@ export const SettingsPage: React.FC = () => {
 
   useEffect(() => {
     fetchSettings();
-    if (isOwner()) {
+  }, []);
+
+  // Lazy load tab-specific data on-demand when user clicks each tab
+  useEffect(() => {
+    if (!isOwner()) return;
+
+    if (activeTab === 'STAFF') {
       fetchStaffUsers();
+    } else if (activeTab === 'CATEGORIES') {
       fetchCategories();
+    } else if (activeTab === 'BACKUP') {
       fetchBackupStatus();
       fetchGoogleDriveStatus();
+    } else if (activeTab === 'MOBILE') {
+      fetchMobileInfo();
     }
-  }, []);
+  }, [activeTab]);
 
   // Listen for Google OAuth popup messages
   useEffect(() => {
@@ -1496,7 +1502,7 @@ export const SettingsPage: React.FC = () => {
                   className="w-full px-3.5 py-2 uppercase bg-slate-50 dark:bg-slate-800 border rounded-xl font-mono font-bold text-pink-600"
                 />
                 <span className="text-[10px] text-slate-400 mt-0.5 block">
-                  Format: {settings.bill_prefix || 'DLY'}-YYYYMMDD-0001 (e.g. DLY for Store 1, STR2 for Store 2)
+                  Format: {settings.bill_prefix || 'DLY'}YYMMDD0001 (e.g. DLY2611270001 for Store 1)
                 </span>
               </div>
             </div>

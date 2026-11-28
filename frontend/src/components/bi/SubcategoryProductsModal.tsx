@@ -195,17 +195,21 @@ export const SubcategoryProductsModal: React.FC<SubcategoryProductsModalProps> =
     const totalInStock = filteredProducts.reduce((acc: number, p: any) => acc + (p.stock_quantity || 0), 0);
     const totalStockHold = filteredProducts.reduce((acc: number, p: any) => acc + (p.stock_hold_value || 0), 0);
     const totalUnitsSold = filteredProducts.reduce((acc: number, p: any) => acc + (p.units_sold || 0), 0);
+    const totalReturnedUnits = filteredProducts.reduce((acc: number, p: any) => acc + (p.returned_units || 0), 0);
+    const totalNetUnitsSold = filteredProducts.reduce((acc: number, p: any) => acc + (p.net_units_sold ?? Math.max(0, (p.units_sold || 0) - (p.returned_units || 0))), 0);
     const totalNetSales = filteredProducts.reduce((acc: number, p: any) => acc + (p.net_sales || 0), 0);
     const totalNetProfit = filteredProducts.reduce((acc: number, p: any) => acc + (p.net_profit || 0), 0);
     const marginPct = totalNetSales > 0 ? (totalNetProfit / totalNetSales) * 100 : 0;
-    const avail = totalUnitsSold + totalInStock;
-    const strPct = avail > 0 ? (totalUnitsSold / avail) * 100 : 0;
+    const avail = totalNetUnitsSold + totalInStock;
+    const strPct = avail > 0 ? (totalNetUnitsSold / avail) * 100 : 0;
 
     return {
       totalProducts,
       totalInStock,
       totalStockHold: Math.round(totalStockHold * 100) / 100,
       totalUnitsSold,
+      totalReturnedUnits,
+      totalNetUnitsSold,
       totalNetSales: Math.round(totalNetSales * 100) / 100,
       totalNetProfit: Math.round(totalNetProfit * 100) / 100,
       marginPct: Math.round(marginPct * 100) / 100,
@@ -422,9 +426,13 @@ export const SubcategoryProductsModal: React.FC<SubcategoryProductsModalProps> =
                 <div className="bg-slate-50 dark:bg-slate-800/80 p-3 rounded-xl border border-slate-200 dark:border-slate-700">
                   <span className="text-[10px] font-bold text-slate-500 uppercase tracking-wider block">Units Sold ({period})</span>
                   <span className="text-base font-black text-slate-900 dark:text-white block mt-0.5">
-                    {data.summary.total_units_sold} pcs
+                    {data.summary.total_net_units_sold ?? data.summary.total_units_sold} pcs
                   </span>
-                  <span className="text-[10px] text-slate-500 block">Net units in period</span>
+                  <span className="text-[10px] text-slate-500 block">
+                    {data.summary.total_returned_units && data.summary.total_returned_units > 0
+                      ? `Net (${data.summary.total_units_sold} sold, ${data.summary.total_returned_units} ret)`
+                      : 'Net units in period'}
+                  </span>
                 </div>
 
                 <div className="bg-slate-50 dark:bg-slate-800/80 p-3 rounded-xl border border-slate-200 dark:border-slate-700">
@@ -823,7 +831,16 @@ export const SubcategoryProductsModal: React.FC<SubcategoryProductsModalProps> =
                               </td>
 
                               <td className="py-2.5 px-3 text-right font-black text-slate-800 dark:text-white">
-                                {p.units_sold}
+                                {p.returned_units && p.returned_units > 0 ? (
+                                  <div className="flex flex-col items-end leading-tight">
+                                    <span>{p.net_units_sold ?? p.units_sold}</span>
+                                    <span className="text-[10px] text-amber-600 dark:text-amber-400 font-semibold">
+                                      ({p.units_sold} sold, {p.returned_units} ret)
+                                    </span>
+                                  </div>
+                                ) : (
+                                  p.units_sold
+                                )}
                               </td>
 
                               <td className="py-2.5 px-3 text-right font-bold text-slate-900 dark:text-white">
@@ -886,7 +903,16 @@ export const SubcategoryProductsModal: React.FC<SubcategoryProductsModalProps> =
                         </td>
 
                         <td className="py-3 px-3 text-right font-black text-slate-900 dark:text-white text-xs">
-                          {filteredTotals.totalUnitsSold}
+                          {filteredTotals.totalReturnedUnits > 0 ? (
+                            <div className="flex flex-col items-end leading-tight">
+                              <span>{filteredTotals.totalNetUnitsSold}</span>
+                              <span className="text-[9px] text-amber-600 dark:text-amber-400 font-semibold">
+                                ({filteredTotals.totalUnitsSold} sold, {filteredTotals.totalReturnedUnits} ret)
+                              </span>
+                            </div>
+                          ) : (
+                            filteredTotals.totalUnitsSold
+                          )}
                         </td>
 
                         <td className="py-3 px-3 text-right font-black text-slate-900 dark:text-white text-xs">

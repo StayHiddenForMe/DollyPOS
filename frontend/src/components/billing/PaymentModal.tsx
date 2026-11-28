@@ -51,7 +51,7 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
 
   // Dynamically evaluate extra charges based on the selected payment mode
   const extraCharges = computeExtraCharges(subtotal(), discountVal(), paymentMode, settings);
-  const total = Math.max(0, Math.round(subtotal() - discountVal() + taxAmount() + extraCharges.totalCharges));
+  const total = Math.max(0, Math.round((subtotal() - discountVal() + taxAmount() + extraCharges.totalCharges) * 100) / 100);
 
   const currentTab = tabs.find(t => t.id === activeTabId);
 
@@ -83,7 +83,7 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
       const mode = initialMode || 'CASH';
       setPaymentMode(mode);
       const initialCharges = computeExtraCharges(subtotal(), discountVal(), mode, settings);
-      const initialTotal = Math.max(0, Math.round(subtotal() - discountVal() + taxAmount() + initialCharges.totalCharges));
+      const initialTotal = Math.max(0, Math.round((subtotal() - discountVal() + taxAmount() + initialCharges.totalCharges) * 100) / 100);
 
       setTenderAmount(initialTotal);
       setCreditPaidNow(0);
@@ -147,7 +147,7 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
     }
     setLoadingQr(true);
     try {
-      const billPlaceholder = `DLY-${Date.now().toString().slice(-6)}`;
+      const billPlaceholder = `DLY${Date.now().toString().slice(-8)}`;
       const res = await api.get(`/billing/dynamic-upi-qr?amount=${amountToCharge}&bill_number=${billPlaceholder}`);
       setUpiQrData(res.data);
     } catch (e) {
@@ -183,13 +183,14 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
   const handleModeChange = (mode: PaymentMode) => {
     setPaymentMode(mode);
     const newCharges = computeExtraCharges(subtotal(), discountVal(), mode, settings);
-    const newTotal = Math.max(0, Math.round(subtotal() - discountVal() + taxAmount() + newCharges.totalCharges));
+    const newTotal = Math.max(0, Math.round((subtotal() - discountVal() + taxAmount() + newCharges.totalCharges) * 100) / 100);
     setTenderAmount(newTotal);
     if (mode === 'UPI') {
       loadUpiQr(newTotal);
     } else if (mode === 'SPLIT') {
-      setSplitCash(Math.round(newTotal / 2));
-      setSplitUpi(newTotal - Math.round(newTotal / 2));
+      const half = Math.round((newTotal / 2) * 100) / 100;
+      setSplitCash(half);
+      setSplitUpi(Math.round((newTotal - half) * 100) / 100);
       setSplitCard(0);
       setSplitDue(0);
     }
@@ -662,9 +663,9 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
                 <button
                   type="button"
                   onClick={() => {
-                    const half = Math.round(total / 2);
+                    const half = Math.round((total / 2) * 100) / 100;
                     setSplitCash(half);
-                    setSplitUpi(total - half);
+                    setSplitUpi(Math.round((total - half) * 100) / 100);
                     setSplitCard(0);
                     setSplitDue(0);
                   }}
@@ -907,10 +908,10 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
                   {total > 100 && (
                     <button
                       type="button"
-                      onClick={() => setCreditPaidNow(Math.round(total / 2))}
+                      onClick={() => setCreditPaidNow(Math.round((total / 2) * 100) / 100)}
                       className="px-2.5 py-1 rounded-lg bg-white dark:bg-slate-800 border hover:border-pink-500 font-bold text-[11px]"
                     >
-                      50% ({formatINR(Math.round(total / 2))})
+                      50% ({formatINR(Math.round((total / 2) * 100) / 100)})
                     </button>
                   )}
                   {[100, 200, 500, 1000].filter(v => v < total).map(v => (

@@ -21,6 +21,7 @@ export const DefectiveStockPage: React.FC = () => {
   
   // Filtering & Sorting State
   const [searchQuery, setSearchQuery] = useState('');
+  const [currentPage, setCurrentPage] = useState(1);
   const [selectedCategory, setSelectedCategory] = useState('ALL');
   const [lossTier, setLossTier] = useState<'ALL' | 'HIGH_LOSS' | 'MULTI_PCS'>('ALL');
   const [sortField, setSortField] = useState<string>('loss_value');
@@ -62,11 +63,13 @@ export const DefectiveStockPage: React.FC = () => {
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [restockProduct, isLogModalOpen]);
 
-  const fetchDamagedOverview = async () => {
+  const fetchDamagedOverview = async (page = 1, search = '') => {
     setLoading(true);
     try {
-      const res = await api.get('/inventory/damaged-products');
+      const q = search.trim();
+      const res = await api.get(`/inventory/damaged-products?page=${page}&page_size=50${q ? `&search=${encodeURIComponent(q)}` : ''}`);
       setDamagedOverview(res.data);
+      setCurrentPage(page);
     } catch (e) {
       console.error(e);
     } finally {
@@ -506,6 +509,39 @@ export const DefectiveStockPage: React.FC = () => {
               )}
             </tbody>
           </table>
+        </div>
+
+        {/* Server-Side Pagination Bar */}
+        <div className="p-3 bg-white dark:bg-slate-900 border-t border-slate-200 dark:border-slate-800 flex items-center justify-between text-xs shrink-0">
+          <span className="text-slate-500 font-medium">
+            Page <span className="font-bold text-slate-800 dark:text-white">{currentPage}</span> of{' '}
+            <span className="font-bold text-slate-800 dark:text-white">{damagedOverview?.total_pages || 1}</span>{' '}
+            ({(damagedOverview?.total_damaged_items_count || 0).toLocaleString('en-IN')} total defective items)
+          </span>
+          <div className="flex items-center space-x-2">
+            <button
+              onClick={() => {
+                if (currentPage > 1) {
+                  fetchDamagedOverview(currentPage - 1, searchQuery);
+                }
+              }}
+              disabled={currentPage <= 1 || loading}
+              className="px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 font-bold hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-40 transition-all cursor-pointer"
+            >
+              Previous
+            </button>
+            <button
+              onClick={() => {
+                if (currentPage < (damagedOverview?.total_pages || 1)) {
+                  fetchDamagedOverview(currentPage + 1, searchQuery);
+                }
+              }}
+              disabled={currentPage >= (damagedOverview?.total_pages || 1) || loading}
+              className="px-3 py-1.5 rounded-xl bg-rose-600 text-white font-bold hover:bg-rose-500 disabled:opacity-40 shadow-xs transition-all cursor-pointer"
+            >
+              Next Page
+            </button>
+          </div>
         </div>
       </div>
 

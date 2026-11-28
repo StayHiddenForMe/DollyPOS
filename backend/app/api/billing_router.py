@@ -31,13 +31,21 @@ class UpdatePaymentModeRequest(BaseModel):
 def generate_bill_number(db: Session) -> str:
     from app.core.timezone import get_ist_now
     ist_now = get_ist_now()
-    today_str = ist_now.strftime("%Y%m%d")
+    today_str = ist_now.strftime("%y%m%d")
     settings = db.query(StoreSettings).first()
     pfx = (settings.bill_prefix.strip().upper() if settings and settings.bill_prefix and settings.bill_prefix.strip() else "DLY")
-    prefix = f"{pfx}-{today_str}-"
+    prefix = f"{pfx}{today_str}"
     last_invoice = db.query(Invoice).filter(Invoice.bill_number.like(f"{prefix}%")).order_by(desc(Invoice.id)).first()
-    seq = (int(last_invoice.bill_number.split("-")[-1]) + 1) if last_invoice else 1
-    return f"{prefix}{seq:04d}"
+    if last_invoice and last_invoice.bill_number.startswith(prefix):
+        suffix = last_invoice.bill_number[len(prefix):]
+        seq = (int(suffix) + 1) if suffix.isdigit() else 1
+    else:
+        seq = 1
+    candidate = f"{prefix}{seq:04d}"
+    while db.query(Invoice).filter(Invoice.bill_number == candidate).first():
+        seq += 1
+        candidate = f"{prefix}{seq:04d}"
+    return candidate
 
 @router.get("/by-number/{bill_number}")
 def get_invoice_by_bill_number(bill_number: str, db: Session = Depends(get_db)):
@@ -192,19 +200,24 @@ def create_invoice(
         )
         db.add(inv_item)
 
+        prod = None
         if item.product_id and not item.is_unlisted:
             prod = db.query(Product).filter(Product.id == item.product_id).first()
-            if prod:
-                cost_snapshot, mov = inventory_ledger_service.record_sale_deduction(
-                    db=db,
-                    product=prod,
-                    quantity=item.quantity,
-                    invoice_id=invoice.id,
-                    bill_number=invoice.bill_number,
-                    user_id=current_user.id
-                )
-                # Snapshot the mathematically verified AVCO cost onto the invoice line item
-                inv_item.cost_price = float(cost_snapshot)
+        elif item.barcode and not item.is_unlisted:
+            prod = db.query(Product).filter(Product.barcode == item.barcode).first()
+
+        if prod:
+            cost_snapshot, mov = inventory_ledger_service.record_sale_deduction(
+                db=db,
+                product=prod,
+                quantity=item.quantity,
+                invoice_id=invoice.id,
+                bill_number=invoice.bill_number,
+                user_id=current_user.id
+            )
+            # Snapshot the mathematically verified AVCO cost onto the invoice line item
+            inv_item.cost_price = float(cost_snapshot)
+            inv_item.product_id = prod.id
 
     if sum_items_cgst > 0 or sum_items_sgst > 0:
         invoice.cgst_amount = round(sum_items_cgst, 2)
@@ -358,7 +371,7 @@ def get_thermal_receipt_payload(
         raise HTTPException(status_code=404, detail="Invoice not found")
     
     settings = db.query(StoreSettings).first()
-    return receipt_service.build_thermal_receipt_data(invoice, settings, is_gift_receipt=is_gift)
+    return receipt_service.build_thermal_receipt_data(invoice, settings, is_gift_receipt=is_gift, db=db)
 
 @router.get("/dynamic-upi-qr")
 def get_dynamic_upi_qr(
@@ -384,9 +397,11 @@ def get_invoice_history(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
+    import re
     query = db.query(Invoice).options(
         joinedload(Invoice.items),
-        joinedload(Invoice.payments)
+        joinedload(Invoice.payments),
+        joinedload(Invoice.returns)
     ).filter(Invoice.is_held == False)
 
     if search:
@@ -399,7 +414,31 @@ def get_invoice_history(
             )
         )
 
-    return query.order_by(desc(Invoice.created_at)).limit(limit).all()
+    invoices = query.order_by(desc(Invoice.created_at)).limit(limit).all()
+
+    results = []
+    for inv in invoices:
+        ret_vouchers = [r.return_number for r in inv.returns] if inv.returns else []
+
+        ex_ret_no = None
+        ex_orig_bill = None
+        if inv.discount_type == "RETURN_EXCHANGE" or (inv.notes and "Exchange for Return" in inv.notes):
+            m_ret = re.search(r"Return\s+(RET-?[0-9\-]+)", inv.notes or "")
+            if m_ret:
+                ex_ret_no = m_ret.group(1)
+            m_orig = re.search(r"Orig Bill:\s*([^)\s|]+)", inv.notes or "")
+            if m_orig:
+                ex_orig_bill = m_orig.group(1).strip()
+
+        inv_dict = {c.name: getattr(inv, c.name) for c in inv.__table__.columns}
+        inv_dict["items"] = inv.items
+        inv_dict["payments"] = inv.payments
+        inv_dict["return_vouchers"] = ret_vouchers
+        inv_dict["exchange_return_number"] = ex_ret_no
+        inv_dict["exchange_orig_bill_number"] = ex_orig_bill
+        results.append(InvoiceOut(**inv_dict))
+
+    return results
 
 @router.put("/{invoice_id}/payment-mode")
 def update_invoice_payment_mode(
@@ -459,9 +498,12 @@ def export_invoices_excel(
 ):
     """
     Exports historical invoices to Excel (.xlsx) with full financial breakdown,
-    supporting specific date ranges or high-speed streaming for all-time bills history (100,000+ rows).
+    supporting specific date ranges or high-speed streaming for all-time bills history.
+    Includes bill categorization (REGULAR vs EXCHANGE), return linkages, return exchange credits,
+    CGST/SGST tax breakdown, and items count.
     """
     import openpyxl
+    import re
     from sqlalchemy import text
 
     params = {}
@@ -489,13 +531,19 @@ def export_invoices_excel(
             COALESCE(i.customer_phone, '') AS customer_phone,
             i.subtotal,
             i.discount_amount,
+            i.discount_type,
             i.tax_amount,
+            COALESCE(i.cgst_amount, i.tax_amount / 2.0, 0.0) AS cgst_amount,
+            COALESCE(i.sgst_amount, i.tax_amount / 2.0, 0.0) AS sgst_amount,
             i.grand_total,
             i.paid_amount,
             i.due_amount,
             i.payment_mode,
             i.payment_status,
-            CASE WHEN i.is_cancelled THEN 'Yes' ELSE 'No' END AS is_cancelled
+            CASE WHEN i.is_cancelled THEN 'Yes' ELSE 'No' END AS is_cancelled,
+            i.notes,
+            (SELECT COALESCE(SUM(ii.quantity), 0) FROM invoice_items ii WHERE ii.invoice_id = i.id) AS total_qty,
+            (SELECT string_agg(ro.return_number, ', ') FROM returns ro WHERE ro.invoice_id = i.id) AS return_vouchers
         FROM invoices i
         WHERE {where_sql}
         ORDER BY i.created_at DESC
@@ -507,9 +555,12 @@ def export_invoices_excel(
     ws = wb.create_sheet(title="Sales Invoices")
 
     headers = [
-        "Bill Number", "Date & Time (IST)", "Customer Name", "Customer Mobile",
-        "Subtotal (₹)", "Discount (₹)", "Tax GST (₹)", "Grand Total (₹)",
-        "Paid Amount (₹)", "Due Amount (₹)", "Payment Mode", "Payment Status", "Is Cancelled"
+        "Bill Number", "Bill Type", "Has Returns (RTN)", "Linked Return Voucher",
+        "Exchange Orig Bill", "Date & Time (IST)", "Customer Name", "Customer Mobile",
+        "Total Qty (pcs)", "Subtotal (Rs.)", "Trade Discount (Rs.)", "Exchange Credit Applied (Rs.)",
+        "CGST (Rs.)", "SGST (Rs.)", "Total GST (Rs.)", "Grand Total (Rs.)",
+        "Paid Amount (Rs.)", "Due Amount (Rs.)", "Payment Mode", "Payment Status",
+        "Is Cancelled", "Bill Notes"
     ]
     ws.append(headers)
 
@@ -517,20 +568,48 @@ def export_invoices_excel(
     for r in results:
         ist_time = (r[1] + ist_offset) if r[1] else None
         date_str = ist_time.strftime("%d-%m-%Y %I:%M %p") if ist_time else ""
+
+        is_exchange = (r[6] == "RETURN_EXCHANGE") or (r[16] and "Exchange for Return" in str(r[16]))
+        bill_type = "EXCHANGE" if is_exchange else "REGULAR"
+
+        ex_ret_no = ""
+        ex_orig_bill = ""
+        if is_exchange and r[16]:
+            notes_str = str(r[16])
+            m_ret = re.search(r"Return\s+(RET-?[0-9\-]+)", notes_str)
+            if m_ret:
+                ex_ret_no = m_ret.group(1)
+            m_orig = re.search(r"Orig Bill:\s*([^)\s|]+)", notes_str)
+            if m_orig:
+                ex_orig_bill = m_orig.group(1).strip()
+
+        has_returns = f"Yes ({r[18]})" if r[18] else "No"
+        trade_discount = 0.0 if is_exchange else float(r[5] or 0.0)
+        exchange_credit = float(r[5] or 0.0) if is_exchange else 0.0
+
         ws.append([
-            r[0],
-            date_str,
-            r[2],
-            r[3],
-            float(r[4] or 0),
-            float(r[5] or 0),
-            float(r[6] or 0),
-            float(r[7] or 0),
-            float(r[8] or 0),
-            float(r[9] or 0),
-            str(r[10] or ""),
-            str(r[11] or ""),
-            r[12]
+            r[0],                                       # Bill Number
+            bill_type,                                  # Bill Type (REGULAR / EXCHANGE)
+            has_returns,                                # Has Returns (RTN)
+            ex_ret_no or (r[18] or ""),                 # Linked Return Voucher
+            ex_orig_bill,                               # Exchange Orig Bill
+            date_str,                                   # Date & Time (IST)
+            r[2],                                       # Customer Name
+            r[3],                                       # Customer Mobile
+            int(r[17] or 0),                            # Total Qty (pcs)
+            float(r[4] or 0.0),                         # Subtotal (Rs.)
+            round(trade_discount, 2),                   # Trade Discount (Rs.)
+            round(exchange_credit, 2),                  # Exchange Credit Applied (Rs.)
+            round(float(r[8] or 0.0), 2),               # CGST (Rs.)
+            round(float(r[9] or 0.0), 2),               # SGST (Rs.)
+            round(float(r[7] or 0.0), 2),               # Total GST (Rs.)
+            round(float(r[10] or 0.0), 2),              # Grand Total (Rs.)
+            round(float(r[11] or 0.0), 2),              # Paid Amount (Rs.)
+            round(float(r[12] or 0.0), 2),              # Due Amount (Rs.)
+            str(r[13] or ""),                           # Payment Mode
+            str(r[14] or ""),                           # Payment Status
+            r[15],                                      # Is Cancelled
+            str(r[16] or "")                            # Bill Notes
         ])
 
     output = io.BytesIO()

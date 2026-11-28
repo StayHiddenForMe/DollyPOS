@@ -7,7 +7,6 @@ from app.core.database import Base
 class ReturnType(str, enum.Enum):
     REFUND_CASH = "REFUND_CASH"
     REFUND_UPI = "REFUND_UPI"
-    STORE_CREDIT = "STORE_CREDIT"
     EXCHANGE = "EXCHANGE"
 
 class ReturnOrder(Base):

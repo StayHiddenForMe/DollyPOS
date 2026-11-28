@@ -166,6 +166,15 @@ def seed_initial_data():
             "ALTER TABLE return_items ADD COLUMN IF NOT EXISTS cgst_amount FLOAT DEFAULT 0.0",
             "ALTER TABLE return_items ADD COLUMN IF NOT EXISTS sgst_percent FLOAT DEFAULT 0.0",
             "ALTER TABLE return_items ADD COLUMN IF NOT EXISTS sgst_amount FLOAT DEFAULT 0.0",
+            "ALTER TABLE products ADD COLUMN IF NOT EXISTS average_landed_cost NUMERIC(14, 4) DEFAULT 0.0",
+            "ALTER TABLE products ADD COLUMN IF NOT EXISTS margin_percent FLOAT DEFAULT 0.0",
+            "ALTER TABLE products ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMP",
+            "ALTER TABLE vendors ADD COLUMN IF NOT EXISTS opening_due FLOAT DEFAULT 0.0",
+            "ALTER TABLE invoices ADD COLUMN IF NOT EXISTS round_off FLOAT DEFAULT 0.0",
+            "ALTER TABLE invoices ADD COLUMN IF NOT EXISTS is_gift_receipt BOOLEAN DEFAULT FALSE",
+            "ALTER TABLE invoices ADD COLUMN IF NOT EXISTS exchange_return_number VARCHAR(50)",
+            "ALTER TABLE invoices ADD COLUMN IF NOT EXISTS exchange_orig_bill_number VARCHAR(50)",
+            "UPDATE products SET average_landed_cost = (purchase_price + COALESCE(transportation_cost, 0.0)) WHERE average_landed_cost IS NULL OR average_landed_cost = 0;",
             "UPDATE products SET cgst_percent = ROUND((gst_percent / 2.0)::numeric, 2), sgst_percent = ROUND((gst_percent / 2.0)::numeric, 2) WHERE gst_percent > 0 AND (cgst_percent IS NULL OR cgst_percent = 0);",
         ]
         log_main(f"Executing {len(migration_statements)} migration statements...")

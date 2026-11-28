@@ -33,6 +33,8 @@ interface ReturnItemState {
   quantity: number;
   max_quantity: number;
   unit_price: number;
+  unit_tax?: number;
+  gross_unit_price?: number;
   tax_percent?: number;
   tax_amount?: number;
   cgst_percent?: number;
@@ -47,6 +49,9 @@ interface ExchangeItemState {
   product: Product;
   quantity: number;
   unit_price: number;
+  tax_percent: number;
+  unit_tax: number;
+  gross_unit_price: number;
 }
 
 export const ReturnsPage: React.FC = () => {
@@ -59,10 +64,10 @@ export const ReturnsPage: React.FC = () => {
 
   const currentPrefix = (settings?.bill_prefix?.trim() || 'DLY').toUpperCase();
 
-  // Compute dynamic today's date formatted placeholder and monthly prefix
+  // Compute dynamic today's date formatted placeholder and monthly prefix (e.g. DLY2611270001)
   const getTodayDateStr = () => {
     const now = new Date();
-    const year = now.getFullYear();
+    const year = String(now.getFullYear()).slice(-2);
     const month = String(now.getMonth() + 1).padStart(2, '0');
     const day = String(now.getDate()).padStart(2, '0');
     return `${year}${month}${day}`;
@@ -70,12 +75,12 @@ export const ReturnsPage: React.FC = () => {
 
   const getMonthPrefix = (pfx: string = currentPrefix) => {
     const now = new Date();
-    const year = now.getFullYear();
+    const year = String(now.getFullYear()).slice(-2);
     const month = String(now.getMonth() + 1).padStart(2, '0');
-    return `${pfx}-${year}${month}`;
+    return `${pfx}${year}${month}`;
   };
 
-  const todayPlaceholder = `${currentPrefix}-${getTodayDateStr()}-0001`;
+  const todayPlaceholder = `${currentPrefix}${getTodayDateStr()}0001`;
 
   const [billSearch, setBillSearch] = useState(getMonthPrefix());
 
@@ -85,8 +90,8 @@ export const ReturnsPage: React.FC = () => {
     const targetPrefix = getMonthPrefix(pfx);
     setBillSearch(prev => {
       // If empty or still default prefix without a full bill number, update to new prefix
-      const isOnlyPrefix = !prev || prev.trim() === '' || (prev.split('-').length <= 2 && prev.length <= (pfx.length + 8));
-      if (isOnlyPrefix || prev.startsWith('DLY-') || prev.startsWith('BILL-')) {
+      const isOnlyPrefix = !prev || prev.trim() === '' || prev.length <= (pfx.length + 6);
+      if (isOnlyPrefix || prev.startsWith('DLY') || prev.startsWith('BILL')) {
         return targetPrefix;
       }
       return prev;
@@ -202,24 +207,36 @@ export const ReturnsPage: React.FC = () => {
       setCustomerName(res.data.customer_name || '');
       setCustomerPhone(res.data.customer_phone || '');
 
-      const items: ReturnItemState[] = res.data.items.map((i: any) => ({
-        product_id: i.product_id,
-        item_name: i.item_name,
-        barcode: i.barcode,
-        size: i.size,
-        color: i.color,
-        quantity: 1,
-        max_quantity: i.quantity,
-        unit_price: i.unit_price,
-        tax_percent: i.tax_percent || 0,
-        tax_amount: i.tax_amount || 0,
-        cgst_percent: i.cgst_percent ?? (i.tax_percent ? i.tax_percent / 2 : 0),
-        cgst_amount: i.cgst_amount ?? 0,
-        sgst_percent: i.sgst_percent ?? (i.tax_percent ? i.tax_percent / 2 : 0),
-        sgst_amount: i.sgst_amount ?? 0,
-        selected: false,
-        is_defective: false
-      }));
+      const items: ReturnItemState[] = res.data.items.map((i: any) => {
+        const itemQty = i.quantity || 1;
+        const totalTax = Number(i.tax_amount || 0);
+        const unitTax = totalTax / itemQty;
+        const unitPrice = Number(i.unit_price || 0);
+        const grossUnitPrice = unitPrice + unitTax;
+        const totalCgst = Number(i.cgst_amount || 0);
+        const totalSgst = Number(i.sgst_amount || 0);
+
+        return {
+          product_id: i.product_id,
+          item_name: i.item_name,
+          barcode: i.barcode,
+          size: i.size,
+          color: i.color,
+          quantity: 1,
+          max_quantity: itemQty,
+          unit_price: unitPrice,
+          unit_tax: unitTax,
+          gross_unit_price: grossUnitPrice,
+          tax_percent: i.tax_percent || 0,
+          tax_amount: unitTax,
+          cgst_percent: i.cgst_percent ?? (i.tax_percent ? i.tax_percent / 2 : 0),
+          cgst_amount: totalCgst > 0 ? (totalCgst / itemQty) : (unitTax / 2),
+          sgst_percent: i.sgst_percent ?? (i.tax_percent ? i.tax_percent / 2 : 0),
+          sgst_amount: totalSgst > 0 ? (totalSgst / itemQty) : (unitTax / 2),
+          selected: false,
+          is_defective: false
+        };
+      });
       setReturnItems(items);
     } catch (err: any) {
       alert(err.response?.data?.detail || 'Bill not found. Check bill number.');
@@ -229,11 +246,25 @@ export const ReturnsPage: React.FC = () => {
   };
 
   const handleSelectReplacementProduct = (prod: Product) => {
+    const cPct = prod.cgst_percent !== undefined ? prod.cgst_percent : ((prod.gst_percent || 0) / 2);
+    const sPct = prod.sgst_percent !== undefined ? prod.sgst_percent : ((prod.gst_percent || 0) / 2);
+    const tPct = prod.gst_percent || (cPct + sPct);
+    const unitPrice = Number(prod.selling_price || 0);
+    const unitTax = tPct > 0 ? Number(((unitPrice * tPct) / 100).toFixed(2)) : 0;
+    const grossUnitPrice = unitPrice + unitTax;
+
     const existing = exchangeItems.find(e => e.product.id === prod.id);
     if (existing) {
       setExchangeItems(exchangeItems.map(e => e.product.id === prod.id ? { ...e, quantity: e.quantity + 1 } : e));
     } else {
-      setExchangeItems([...exchangeItems, { product: prod, quantity: 1, unit_price: prod.selling_price }]);
+      setExchangeItems([...exchangeItems, {
+        product: prod,
+        quantity: 1,
+        unit_price: unitPrice,
+        tax_percent: tPct,
+        unit_tax: unitTax,
+        gross_unit_price: grossUnitPrice
+      }]);
     }
     setReplacementQuery('');
     setReplacementResults([]);
@@ -254,6 +285,9 @@ export const ReturnsPage: React.FC = () => {
       const cPct = prod.cgst_percent !== undefined ? prod.cgst_percent : ((prod.gst_percent || 0) / 2);
       const sPct = prod.sgst_percent !== undefined ? prod.sgst_percent : ((prod.gst_percent || 0) / 2);
       const tPct = prod.gst_percent || (cPct + sPct);
+      const unitPrice = Number(prod.selling_price || 0);
+      const unitTax = tPct > 0 ? Number(((unitPrice * tPct) / 100).toFixed(2)) : 0;
+      const grossUnitPrice = unitPrice + unitTax;
       setReturnItems([...returnItems, {
         product_id: prod.id,
         item_name: prod.name,
@@ -262,13 +296,15 @@ export const ReturnsPage: React.FC = () => {
         color: prod.color,
         quantity: 1,
         max_quantity: 99,
-        unit_price: prod.selling_price,
+        unit_price: unitPrice,
+        unit_tax: unitTax,
+        gross_unit_price: grossUnitPrice,
         tax_percent: tPct,
-        tax_amount: (prod.selling_price * tPct) / 100,
+        tax_amount: unitTax,
         cgst_percent: cPct,
-        cgst_amount: (prod.selling_price * cPct) / 100,
+        cgst_amount: Number(((unitPrice * cPct) / 100).toFixed(2)),
         sgst_percent: sPct,
-        sgst_amount: (prod.selling_price * sPct) / 100,
+        sgst_amount: Number(((unitPrice * sPct) / 100).toFixed(2)),
         selected: true,
         is_defective: false
       }]);
@@ -289,9 +325,11 @@ export const ReturnsPage: React.FC = () => {
   };
 
   const selectedReturns = returnItems.filter(r => r.selected);
-  const totalReturnValue = selectedReturns.reduce((sum, item) => sum + (item.unit_price * item.quantity), 0);
-  const totalExchangeValue = exchangeItems.reduce((sum, item) => sum + (item.unit_price * item.quantity), 0);
-  const netDifference = totalExchangeValue - totalReturnValue;
+  const totalReturnTax = selectedReturns.reduce((sum, item) => sum + ((item.unit_tax ?? 0) * item.quantity), 0);
+  const totalReturnValue = selectedReturns.reduce((sum, item) => sum + ((item.gross_unit_price ?? item.unit_price) * item.quantity), 0);
+  const totalExchangeTax = exchangeItems.reduce((sum, item) => sum + ((item.unit_tax ?? 0) * item.quantity), 0);
+  const totalExchangeValue = exchangeItems.reduce((sum, item) => sum + ((item.gross_unit_price ?? (item.unit_price + (item.unit_tax || 0))) * item.quantity), 0);
+  const netDifference = Number((totalExchangeValue - totalReturnValue).toFixed(2));
 
   const handleProcessExchange = async () => {
     if (selectedReturns.length === 0 && exchangeItems.length === 0) {
@@ -313,11 +351,11 @@ export const ReturnsPage: React.FC = () => {
           quantity: r.quantity,
           refund_price: r.unit_price,
           tax_percent: r.tax_percent || 0,
-          tax_amount: r.tax_amount || 0,
+          tax_amount: Number(((r.unit_tax ?? 0) * r.quantity).toFixed(2)),
           cgst_percent: r.cgst_percent || (r.tax_percent ? r.tax_percent / 2 : 0),
-          cgst_amount: r.cgst_amount || 0,
+          cgst_amount: Number(((r.cgst_amount ?? 0) * r.quantity).toFixed(2)),
           sgst_percent: r.sgst_percent || (r.tax_percent ? r.tax_percent / 2 : 0),
-          sgst_amount: r.sgst_amount || 0,
+          sgst_amount: Number(((r.sgst_amount ?? 0) * r.quantity).toFixed(2)),
           is_defective: r.is_defective
         })),
         exchange_items: exchangeItems.map(e => ({
@@ -519,10 +557,15 @@ export const ReturnsPage: React.FC = () => {
                     </div>
 
                     <div className="text-right" onClick={(e) => e.stopPropagation()}>
-                      <span className="font-mono font-bold text-slate-800 dark:text-white block">
-                        {formatINR(item.unit_price)}
+                      <span className="font-mono font-bold text-slate-800 dark:text-white block text-sm">
+                        {formatINR((item.gross_unit_price ?? item.unit_price) * item.quantity)}
                       </span>
-                      <label className="text-[10px] text-rose-600 flex items-center gap-1 mt-0.5 cursor-pointer">
+                      {(item.unit_tax || 0) > 0 && (
+                        <span className="text-[10px] text-purple-600 dark:text-purple-400 font-mono block">
+                          (Base {formatINR(item.unit_price * item.quantity)} + GST {formatINR((item.unit_tax || 0) * item.quantity)})
+                        </span>
+                      )}
+                      <label className="text-[10px] text-rose-600 flex items-center gap-1 mt-0.5 cursor-pointer justify-end">
                         <input
                           type="checkbox"
                           checked={item.is_defective}
@@ -540,7 +583,14 @@ export const ReturnsPage: React.FC = () => {
             </div>
 
             <div className="p-3 bg-slate-50 dark:bg-slate-800/60 rounded-xl flex items-center justify-between text-xs">
-              <span className="font-bold text-slate-600">Total Return Credit:</span>
+              <div>
+                <span className="font-bold text-slate-600 block">Total Return Credit:</span>
+                {totalReturnTax > 0 && (
+                  <span className="text-[10px] text-purple-600 dark:text-purple-400 font-mono">
+                    (Base: {formatINR(totalReturnValue - totalReturnTax)} + GST: {formatINR(totalReturnTax)})
+                  </span>
+                )}
+              </div>
               <span className="text-base font-black font-mono text-pink-600">{formatINR(totalReturnValue)}</span>
             </div>
           </div>
@@ -611,7 +661,14 @@ export const ReturnsPage: React.FC = () => {
                     </div>
 
                     <div className="flex items-center space-x-3">
-                      <span className="font-mono font-bold">{formatINR(ex.unit_price * ex.quantity)}</span>
+                      <div className="text-right">
+                        <span className="font-mono font-bold block">{formatINR(ex.gross_unit_price * ex.quantity)}</span>
+                        {ex.tax_percent > 0 && (
+                          <span className="text-[10px] text-pink-600 font-bold block">
+                            incl. {ex.tax_percent}% GST ({formatINR(ex.unit_tax * ex.quantity)})
+                          </span>
+                        )}
+                      </div>
                       <button
                         onClick={() => setExchangeItems(exchangeItems.filter((_, i) => i !== idx))}
                         className="p-1 text-slate-400 hover:text-rose-600"
@@ -627,7 +684,7 @@ export const ReturnsPage: React.FC = () => {
             {/* Net Settlement Calculation */}
             <div className="bg-slate-50 dark:bg-slate-800/60 p-3.5 rounded-2xl border space-y-2 text-xs">
               <div className="flex justify-between font-semibold text-slate-600">
-                <span>New Items Total:</span>
+                <span>New Items Total (incl. GST):</span>
                 <span className="font-mono">{formatINR(totalExchangeValue)}</span>
               </div>
               <div className="flex justify-between font-semibold text-slate-600">
@@ -667,7 +724,7 @@ export const ReturnsPage: React.FC = () => {
                 type="text"
                 value={historySearch}
                 onChange={(e) => setHistorySearch(e.target.value)}
-                placeholder="Search Return Voucher # (e.g. RET-2026)..."
+                placeholder="Search Return Voucher # (e.g. RET2611270001)..."
                 className="w-full pl-9 pr-3 py-1.5 bg-slate-50 dark:bg-slate-800 border rounded-xl text-xs font-mono"
               />
             </div>
@@ -704,7 +761,11 @@ export const ReturnsPage: React.FC = () => {
                       <td className="py-2.5 px-3 font-mono font-bold text-pink-600">{ret.return_number}</td>
                       <td className="py-2.5 px-3 text-slate-500 font-mono">{formatISTDate(ret.created_at)}</td>
                       <td className="py-2.5 px-3">
-                        <span className="px-2 py-0.5 bg-pink-50 text-pink-700 rounded-full font-bold text-[10px]">
+                        <span className={`px-2 py-0.5 rounded-full font-bold text-[10px] ${
+                          ret.return_type === 'EXCHANGE'
+                            ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-300'
+                            : 'bg-pink-50 text-pink-700 dark:bg-pink-900/30 dark:text-pink-300'
+                        }`}>
                           {ret.return_type}
                         </span>
                       </td>
@@ -718,20 +779,27 @@ export const ReturnsPage: React.FC = () => {
                           onClick={() => {
                             setExchangeReceipt({
                               return_number: ret.return_number,
-                              original_bill_number: ret.invoice_id ? `Bill #${ret.invoice_id}` : 'Walk-in',
-                              new_bill_number: null,
-                              customer_name: 'Customer',
+                              original_bill_number: ret.original_bill_number || (ret.invoice_id ? `Bill #${ret.invoice_id}` : 'Walk-in'),
+                              new_bill_number: ret.new_bill_number || null,
+                              action: ret.exchange_items && ret.exchange_items.length > 0
+                                ? (ret.net_difference > 0 ? 'COLLECT_DIFFERENCE' : (ret.net_difference < 0 ? 'REFUND_DIFFERENCE' : 'EVEN_EXCHANGE'))
+                                : 'REFUND',
+                              customer_name: ret.customer_name || 'Walk-in Customer',
+                              customer_phone: ret.customer_phone,
                               returned_items: ret.items || [],
-                              exchange_items: [],
+                              exchange_items: ret.exchange_items || [],
                               total_returned_value: ret.total_refund_amount,
-                              total_new_items_value: 0,
-                              net_difference: -ret.total_refund_amount,
-                              settlement_mode: 'CASH',
+                              total_new_items_value: ret.total_new_items_value || 0,
+                              net_difference: ret.net_difference !== undefined ? ret.net_difference : -ret.total_refund_amount,
+                              tax_amount: ret.tax_amount || 0,
+                              cgst_amount: ret.cgst_amount || 0,
+                              sgst_amount: ret.sgst_amount || 0,
+                              settlement_mode: ret.settlement_mode || (ret.return_type === 'REFUND_UPI' ? 'UPI' : 'CASH'),
                               reason: ret.reason,
                               date: formatISTDate(ret.created_at)
                             });
                           }}
-                          className="px-2.5 py-1 bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 rounded-lg font-bold text-[11px] text-slate-700 dark:text-slate-300"
+                          className="px-2.5 py-1 bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 rounded-lg font-bold text-[11px] text-slate-700 dark:text-slate-300 transition-colors"
                         >
                           Reprint Bill
                         </button>
@@ -891,21 +959,21 @@ export const ReturnsPage: React.FC = () => {
                   <div className="divide-y divide-dotted divide-black">
                     {/* Returned Goods (Negative Credit) */}
                     {exchangeReceipt.returned_items.map((r: any, idx: number) => {
-                      const price = r.unit_price || r.refund_price || 0;
+                      const unitTax = r.unit_tax || (r.tax_amount ? r.tax_amount / (r.quantity || 1) : 0);
+                      const basePrice = r.unit_price || r.refund_price || 0;
+                      const grossPrice = r.gross_unit_price || (basePrice + unitTax);
                       return (
                         <div key={`ret-${idx}`} className="py-1 flex justify-between items-start text-[10.5px] text-black">
                           <div className="flex-1 min-w-0 pr-1.5 flex flex-col text-left">
                             <span className="font-bold text-black line-clamp-2 leading-tight break-words">[RETURN] {r.item_name}</span>
-                            {(r.size || r.color || Number(r.tax_percent || 0) > 0) && (
-                              <span className="text-[10px] font-semibold text-black">
-                                {r.size ? `Sz:${r.size} ` : ''}{r.color ? `Col:${r.color} ` : ''}
-                                {Number(r.tax_percent || 0) > 0 ? `(GST ${r.tax_percent}%)` : ''}
-                              </span>
-                            )}
+                            <span className="text-[10px] font-semibold text-black">
+                              {r.size ? `Sz:${r.size} ` : ''}{r.color ? `Col:${r.color} ` : ''}
+                              {unitTax > 0 ? `(Base ₹${basePrice} + GST ₹${unitTax.toFixed(2)})` : (Number(r.tax_percent || 0) > 0 ? `(GST ${r.tax_percent}%)` : '')}
+                            </span>
                           </div>
                           <span className="w-7 text-center font-black text-black shrink-0">{r.quantity}</span>
-                          <span className="w-14 text-right font-bold text-black shrink-0 pr-2">₹{price}</span>
-                          <span className="w-16 text-right font-black text-black shrink-0">-₹{price * r.quantity}</span>
+                          <span className="w-14 text-right font-bold text-black shrink-0 pr-2">₹{grossPrice.toFixed(2)}</span>
+                          <span className="w-16 text-right font-black text-black shrink-0">-₹{(grossPrice * r.quantity).toFixed(2)}</span>
                         </div>
                       );
                     })}

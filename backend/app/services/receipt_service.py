@@ -17,7 +17,8 @@ class ReceiptService:
     def build_thermal_receipt_data(
         invoice: Any,
         store_settings: Any,
-        is_gift_receipt: bool = False
+        is_gift_receipt: bool = False,
+        db: Any = None
     ) -> Dict[str, Any]:
         raw_shop_name = store_settings.shop_name if store_settings else "Dolly Toys & Kids Wear"
         import re
@@ -101,7 +102,60 @@ class ReceiptService:
         power_footer_font_size = getattr(store_settings, 'power_footer_font_size', '9px') if store_settings else '9px'
         is_power_footer_bold = getattr(store_settings, 'is_power_footer_bold', False) if store_settings else False
 
+        # Extract linked exchange return items if this invoice was an exchange
+        is_exchange = False
+        returned_items = []
+        original_bill_number = None
+        return_number = None
+        total_returned_value = 0.0
+        total_new_items_value = round(float(invoice.subtotal or 0.0) + float(invoice.tax_amount or 0.0), 2)
+        net_difference = float(invoice.grand_total or 0.0)
+
+        if db and (getattr(invoice, 'discount_type', None) == 'RETURN_EXCHANGE' or (invoice.notes and 'Exchange for Return' in invoice.notes)):
+            m_ret = re.search(r"Return\s+(RET-?[0-9\-]+)", invoice.notes or "")
+            if m_ret:
+                ret_num = m_ret.group(1)
+                try:
+                    from app.models.return_order import ReturnOrder, ReturnItem
+                    from sqlalchemy.orm import joinedload
+                    ret_order = db.query(ReturnOrder).options(
+                        joinedload(ReturnOrder.items).joinedload(ReturnItem.product),
+                        joinedload(ReturnOrder.invoice)
+                    ).filter(ReturnOrder.return_number == ret_num).first()
+
+                    if ret_order:
+                        is_exchange = True
+                        return_number = ret_order.return_number
+                        original_bill_number = ret_order.invoice.bill_number if ret_order.invoice else None
+                        total_returned_value = float(ret_order.total_refund_amount)
+                        net_difference = round(total_new_items_value - total_returned_value, 2)
+                        for r in ret_order.items:
+                            qty = r.quantity or 1
+                            u_tax = (r.tax_amount / qty) if (r.tax_amount and qty) else 0.0
+                            returned_items.append({
+                                "item_name": r.item_name,
+                                "barcode": r.barcode or "",
+                                "quantity": qty,
+                                "unit_price": float(r.refund_price),
+                                "refund_price": float(r.refund_price),
+                                "unit_tax": u_tax,
+                                "gross_unit_price": float(r.refund_price) + u_tax,
+                                "tax_percent": float(r.tax_percent or 0.0),
+                                "tax_amount": float(r.tax_amount or 0.0),
+                                "size": r.product.size if r.product else None,
+                                "color": r.product.color if r.product else None
+                            })
+                except Exception as ex:
+                    print("Error resolving exchange return items in receipt:", ex)
+
         return {
+            "is_exchange": is_exchange,
+            "return_number": return_number,
+            "original_bill_number": original_bill_number,
+            "returned_items": returned_items,
+            "total_returned_value": total_returned_value,
+            "total_new_items_value": total_new_items_value,
+            "net_difference": net_difference,
             "shop_name": shop_name,
             "tag_line": tag_line,
             "is_tagline_bold": is_tagline_bold,
@@ -141,6 +195,9 @@ class ReceiptService:
             "total_items": sum(i["quantity"] for i in items),
             "subtotal": invoice.subtotal if not is_gift_receipt else 0.0,
             "discount_amount": invoice.discount_amount if not is_gift_receipt else 0.0,
+            "discount_type": getattr(invoice, 'discount_type', 'FLAT'),
+            "notes": getattr(invoice, 'notes', None),
+            "return_vouchers": [r.return_number for r in invoice.returns] if hasattr(invoice, 'returns') and invoice.returns else [],
             "tax_amount": round(invoice.tax_amount or 0.0, 2) if not is_gift_receipt else 0.0,
             "cgst_amount": round(getattr(invoice, 'cgst_amount', 0.0) or 0.0, 2) if not is_gift_receipt else 0.0,
             "sgst_amount": round(getattr(invoice, 'sgst_amount', 0.0) or 0.0, 2) if not is_gift_receipt else 0.0,

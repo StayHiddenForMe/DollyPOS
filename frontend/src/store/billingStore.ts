@@ -111,7 +111,7 @@ export const useBillingStore = create<BillingState>((set, get) => ({
     const disc = get().discountVal();
     const tax = get().taxAmount();
     const total = Math.max(0, sub - disc + tax);
-    return Math.round(total); // Cashier standard round off
+    return Math.round(total * 100) / 100; // Exact 2-decimal paise precision (no integer round-off)
   },
 
   addItem: (product: Product | any, quantity = 1) => {

@@ -3,6 +3,7 @@ import { useAuthStore } from '../../store/authStore';
 import { useSettingStore } from '../../store/settingStore';
 import { APP_VERSION, RELEASE_DATE, VERSION_HISTORY } from '../../config/version';
 import axios from 'axios';
+import { API_BASE_URL } from '../../utils/api';
 import { Database, ShieldCheck, Wifi, WifiOff, Clock, User as UserIcon, Store, Info, X, Tag, Sparkles, CheckCircle2 } from 'lucide-react';
 
 export const StatusBar: React.FC = () => {
@@ -11,13 +12,23 @@ export const StatusBar: React.FC = () => {
   const [isConnected, setIsConnected] = useState(true);
   const [dbStatus, setDbStatus] = useState<string>('PostgreSQL Live');
   const [latency, setLatency] = useState<number>(2);
-  const [currentTime, setCurrentTime] = useState(new Date().toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', second: '2-digit' }));
+  const getFormattedDate = (d: Date) => {
+    const day = String(d.getDate()).padStart(2, '0');
+    const month = String(d.getMonth() + 1).padStart(2, '0');
+    const year = String(d.getFullYear()).slice(-2);
+    return `(${day}/${month}/${year})`;
+  };
+
+  const [currentTime, setCurrentTime] = useState(() => new Date().toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', second: '2-digit' }));
+  const [currentDate, setCurrentDate] = useState(() => getFormattedDate(new Date()));
   const [showChangelog, setShowChangelog] = useState(false);
 
   useEffect(() => {
-    // Clock tick
+    // Clock tick & midnight rollover check
     const timer = setInterval(() => {
-      setCurrentTime(new Date().toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', second: '2-digit' }));
+      const now = new Date();
+      setCurrentTime(now.toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', second: '2-digit' }));
+      setCurrentDate(getFormattedDate(now));
     }, 1000);
 
     // Heartbeat check every 10s via unauthenticated health endpoint
@@ -25,7 +36,8 @@ export const StatusBar: React.FC = () => {
     const checkConnection = async () => {
       const start = Date.now();
       try {
-        const res = await axios.get('http://127.0.0.1:8000/health', { timeout: 6000 });
+        const healthUrl = `${API_BASE_URL.replace(/\/api\/v1\/?$/, '')}/health`;
+        const res = await axios.get(healthUrl, { timeout: 6000 });
         setLatency(Math.max(1, Date.now() - start));
         failCount = 0;
         setIsConnected(true);
@@ -78,9 +90,10 @@ export const StatusBar: React.FC = () => {
 
           <span className="text-slate-600">|</span>
 
-          <div className="flex items-center space-x-1 text-slate-300">
+          <div className="flex items-center space-x-1.5 text-slate-300">
             <Clock className="w-3 h-3 text-amber-400" />
             <span>{currentTime}</span>
+            <span className="text-slate-400 font-mono text-[10.5px] ml-0.5">{currentDate}</span>
           </div>
 
           <span className="text-slate-600">|</span>

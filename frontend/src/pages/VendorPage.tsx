@@ -10,16 +10,11 @@ import {
   MapPin, 
   Building2, 
   Edit3, 
-  X,
-  StickyNote,
-  Receipt,
-  CheckCircle2,
-  AlertCircle,
-  Calendar,
-  History,
-  CreditCard,
-  Banknote,
-  RotateCw,
+  X, 
+  Receipt, 
+  CheckCircle2, 
+  History, 
+  RotateCw, 
   Trash2
 } from 'lucide-react';
 import { formatINR } from '../utils/formatters';
@@ -35,12 +30,12 @@ export const VendorPage: React.FC = () => {
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [editingVendor, setEditingVendor] = useState<Vendor | null>(null);
 
-  // Vendor Due / Ledger Note Modal State (Item 22)
+  // Vendor Due / Ledger Note Modal State
   const [selectedVendorForLedger, setSelectedVendorForLedger] = useState<Vendor | null>(null);
   const [ledgerEntries, setLedgerEntries] = useState<any[]>([]);
   const [isLedgerLoading, setIsLedgerLoading] = useState(false);
 
-  // Quick Purchase Bill / Note Form State
+  // Quick Purchase Bill / Note Form State (inside ledger modal)
   const [billDate, setBillDate] = useState(new Date().toISOString().slice(0, 10));
   const [billInvoiceNo, setBillInvoiceNo] = useState('');
   const [billTotalAmount, setBillTotalAmount] = useState<number>(0);
@@ -79,13 +74,12 @@ export const VendorPage: React.FC = () => {
   });
 
   const [isSaving, setIsSaving] = useState(false);
-  const [isSyncing, setIsSyncing] = useState(false);
 
   useEffect(() => {
     fetchVendors();
   }, [search]);
 
-  // Gentle background auto-refresh every 10 seconds to pull changes from mobile
+  // Background auto-refresh every 10 seconds
   useEffect(() => {
     const timer = setInterval(() => {
       if (!isModalOpen && !isSettleModalOpen && !selectedVendorForLedger) {
@@ -95,7 +89,7 @@ export const VendorPage: React.FC = () => {
     return () => clearInterval(timer);
   }, [search, isModalOpen, isSettleModalOpen, selectedVendorForLedger]);
 
-  // Listen to manual Topbar cloud sync
+  // Cloud sync listener
   useEffect(() => {
     const handleSynced = () => {
       fetchVendors(true);
@@ -122,39 +116,36 @@ export const VendorPage: React.FC = () => {
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [isSettleModalOpen, selectedVendorForLedger, isModalOpen]);
+  }, [isModalOpen, isSettleModalOpen, selectedVendorForLedger]);
 
-  const fetchVendors = async (silent = false) => {
-    if (!silent) setLoading(true);
+  const fetchVendors = async (isBackground = false) => {
+    if (!isBackground) setLoading(true);
     try {
       const res = await api.get(`/vendors${search ? `?search=${encodeURIComponent(search)}` : ''}`);
       setVendors(res.data);
-      setSelectedVendorForLedger(prev => {
-        if (!prev) return null;
-        const match = res.data.find((v: Vendor) => v.id === prev.id);
-        return match || prev;
-      });
-    } catch (e) {
-      console.error(e);
+    } catch (err) {
+      console.error('Failed to load vendors', err);
     } finally {
-      if (!silent) setLoading(false);
+      if (!isBackground) setLoading(false);
     }
   };
 
-  const handleManualSync = async () => {
-    setIsSyncing(true);
+  const fetchLedger = async (vendorId: number) => {
+    setIsLedgerLoading(true);
     try {
-      await api.post('/cloud-sync/trigger').catch(() => {});
-      await fetchVendors();
+      const res = await api.get(`/vendors/${vendorId}/ledger`);
+      setLedgerEntries(res.data);
+    } catch (err) {
+      console.error('Failed to load ledger', err);
     } finally {
-      setIsSyncing(false);
+      setIsLedgerLoading(false);
     }
   };
 
   const handleOpenAdd = () => {
     setEditingVendor(null);
     setFormData({
-      vendor_code: `V${vendors.length + 1}`,
+      vendor_code: '',
       name: '',
       company_name: '',
       phone: '',
@@ -175,75 +166,63 @@ export const VendorPage: React.FC = () => {
     setIsModalOpen(true);
   };
 
-  const handleOpenEdit = (v: Vendor) => {
-    setEditingVendor(v);
+  const handleOpenEdit = (vendor: Vendor) => {
+    setEditingVendor(vendor);
     setFormData({
-      vendor_code: v.vendor_code || '',
-      name: v.name,
-      company_name: v.company_name || '',
-      phone: v.phone,
-      alt_phone: v.alt_phone || '',
-      email: v.email || '',
-      gstin: v.gstin || '',
-      address: v.address || '',
-      city: v.city || '',
-      state: v.state || '',
-      notes: v.notes || '',
-      bank_name: v.bank_name || '',
-      bank_account_no: v.bank_account_no || '',
-      bank_ifsc: v.bank_ifsc || '',
-      bank_holder_name: v.bank_holder_name || '',
-      vendor_upi_id: v.vendor_upi_id || '',
-      opening_due: 0
+      vendor_code: vendor.vendor_code || '',
+      name: vendor.name,
+      company_name: vendor.company_name || '',
+      phone: vendor.phone || '',
+      alt_phone: vendor.alt_phone || '',
+      email: vendor.email || '',
+      gstin: vendor.gstin || '',
+      address: vendor.address || '',
+      city: vendor.city || 'Surat',
+      state: vendor.state || 'Gujarat',
+      notes: vendor.notes || '',
+      bank_name: vendor.bank_name || '',
+      bank_account_no: vendor.bank_account_no || '',
+      bank_ifsc: vendor.bank_ifsc || '',
+      bank_holder_name: vendor.bank_holder_name || '',
+      vendor_upi_id: vendor.vendor_upi_id || '',
+      opening_due: vendor.opening_due || 0
     });
     setIsModalOpen(true);
   };
 
-  const handleDeleteVendor = async (v: Vendor) => {
-    if (!window.confirm(`Are you sure you want to delete supplier "${v.name}" (${v.vendor_code || `V${v.id}`})?`)) {
+  const handleDeleteVendor = async (vendor: Vendor) => {
+    if (!window.confirm(`Are you sure you want to delete supplier "${vendor.name}"?`)) {
       return;
     }
     try {
-      await api.delete(`/vendors/${v.id}`);
+      await api.delete(`/vendors/${vendor.id}`);
       fetchVendors();
     } catch (err: any) {
-      alert(err.response?.data?.detail || 'Failed to delete supplier');
+      alert(err.response?.data?.detail || 'Failed to delete vendor');
     }
   };
 
-  const handleOpenLedger = async (v: Vendor) => {
-    setSelectedVendorForLedger(v);
+  const handleOpenLedger = (vendor: Vendor) => {
+    setSelectedVendorForLedger(vendor);
+    setBillDate(new Date().toISOString().slice(0, 10));
+    setBillInvoiceNo('');
     setBillTotalAmount(0);
     setBillPaidAmount(0);
-    setBillInvoiceNo('');
     setBillNotes('');
-    setSettleAmount(v.outstanding_due);
-    fetchLedger(v.id);
-  };
-
-  const fetchLedger = async (vendorId: number) => {
-    setIsLedgerLoading(true);
-    try {
-      const res = await api.get(`/vendors/${vendorId}/ledger`);
-      setLedgerEntries(res.data);
-    } catch (e) {
-      console.error(e);
-    } finally {
-      setIsLedgerLoading(false);
-    }
+    fetchLedger(vendor.id);
   };
 
   const handleRecordQuickBill = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!selectedVendorForLedger) return;
     if (billTotalAmount <= 0) {
-      alert('Purchase Amount must be greater than 0');
+      alert('Total bill amount must be greater than 0');
       return;
     }
 
     setIsSubmittingBill(true);
     try {
-      await api.post('/vendors/quick-bill', {
+      await api.post('/vendors/ledger/purchase-bill', {
         vendor_id: selectedVendorForLedger.id,
         invoice_no: billInvoiceNo.trim() || undefined,
         bill_date: billDate,
@@ -253,13 +232,11 @@ export const VendorPage: React.FC = () => {
         notes: billNotes.trim() || undefined
       });
 
-      alert('Purchase bill note recorded successfully!');
+      alert('✓ Purchase bill note recorded successfully!');
       setBillTotalAmount(0);
       setBillPaidAmount(0);
       setBillInvoiceNo('');
       setBillNotes('');
-      
-      // Refresh
       fetchLedger(selectedVendorForLedger.id);
       fetchVendors();
     } catch (err: any) {
@@ -288,7 +265,7 @@ export const VendorPage: React.FC = () => {
         notes: `${settleNotes} (Date: ${settleDate})`
       });
 
-      alert(`Successfully paid ₹${settleAmount} to ${selectedVendorForLedger.name}!`);
+      alert(`✓ Successfully paid ₹${settleAmount} to ${selectedVendorForLedger.name}!`);
       setIsSettleModalOpen(false);
       fetchLedger(selectedVendorForLedger.id);
       fetchVendors();
@@ -332,7 +309,6 @@ export const VendorPage: React.FC = () => {
         </div>
 
         <div className="flex items-center space-x-2">
-
           <button
             onClick={handleOpenAdd}
             className="px-4 py-2 rounded-xl bg-pink-600 hover:bg-pink-500 text-white font-bold text-xs flex items-center space-x-1.5 shadow-md shadow-pink-600/20 transition-all active:scale-95"
@@ -409,18 +385,24 @@ export const VendorPage: React.FC = () => {
                   <div className="space-y-1 pt-2 text-xs text-slate-600 dark:text-slate-400">
                     <div className="flex items-center gap-1.5 font-mono">
                       <Phone className="w-3.5 h-3.5 text-slate-400" />
-                      <span>{v.phone}</span>
+                      <span>{v.phone || 'No phone'}</span>
+                      {v.alt_phone && <span className="text-slate-400">/ {v.alt_phone}</span>}
                     </div>
 
-                    {v.city && (
-                      <div className="flex items-center gap-1.5">
-                        <MapPin className="w-3.5 h-3.5 text-slate-400" />
-                        <span>{v.city}, {v.state || 'India'}</span>
+                    <div className="flex items-center gap-1.5">
+                      <MapPin className="w-3.5 h-3.5 text-slate-400" />
+                      <span>{v.city || 'Surat'}{v.state ? `, ${v.state}` : ''}</span>
+                    </div>
+
+                    {v.gstin && (
+                      <div className="text-[11px] font-mono text-slate-500">
+                        GSTIN: <span className="font-bold">{v.gstin}</span>
                       </div>
                     )}
 
-                    {v.bank_account_no && (
-                      <div className="p-2 bg-slate-50 dark:bg-slate-800/60 rounded-xl font-mono text-[11px] space-y-0.5 mt-2 border">
+                    {/* Bank & Settlement Details */}
+                    {(v.bank_account_no || v.vendor_upi_id) && (
+                      <div className="p-2 mt-2 bg-slate-50 dark:bg-slate-800/50 rounded-xl text-[11px] font-mono space-y-0.5 border border-slate-100 dark:border-slate-800">
                         <div className="font-bold text-slate-700 dark:text-slate-300 flex items-center gap-1">
                           <Building2 className="w-3 h-3 text-pink-500" />
                           {v.bank_name || 'Bank Account'}
@@ -432,7 +414,7 @@ export const VendorPage: React.FC = () => {
                   </div>
                 </div>
 
-                {/* Outstanding Due & Interactive Ledger Button (Item 22) */}
+                {/* Outstanding Due & Actions */}
                 <div className="border-t pt-3 flex items-center justify-between text-xs">
                   <div>
                     <span className="text-slate-400 block text-[10px] font-bold uppercase">
@@ -462,6 +444,7 @@ export const VendorPage: React.FC = () => {
                         <span>Pay Due</span>
                       </button>
                     )}
+
                     <button
                       onClick={() => handleOpenLedger(v)}
                       className="px-3 py-1.5 bg-slate-900 hover:bg-slate-800 text-white font-bold text-xs rounded-xl flex items-center space-x-1 shadow-xs transition-all active:scale-95"
@@ -478,7 +461,7 @@ export const VendorPage: React.FC = () => {
         </div>
       </div>
 
-      {/* ITEM 22: Comprehensive Vendor Purchase Notes & Dues Ledger Modal */}
+      {/* Comprehensive Vendor Purchase Notes & Dues Ledger Modal */}
       {selectedVendorForLedger && (
         <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center z-50 p-4 select-none animate-in fade-in">
           <div className="bg-white dark:bg-slate-900 rounded-3xl shadow-2xl border border-slate-200 dark:border-slate-800 w-full max-w-3xl overflow-hidden flex flex-col max-h-[92vh]">
@@ -507,7 +490,7 @@ export const VendorPage: React.FC = () => {
                     onClick={() => { setSettleAmount(selectedVendorForLedger.outstanding_due); setIsSettleModalOpen(true); }}
                     className="px-3.5 py-1.5 bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs rounded-xl shadow-xs"
                   >
-                    ✓ Mark / Settle Due as Paid
+                    ✓ Settle Due
                   </button>
                 )}
                 <button 
@@ -526,7 +509,7 @@ export const VendorPage: React.FC = () => {
               <form onSubmit={handleRecordQuickBill} className="p-4 bg-slate-50 dark:bg-slate-800/40 rounded-2xl border border-slate-200 dark:border-slate-700 space-y-3">
                 <div className="font-bold text-slate-800 dark:text-white flex items-center gap-1.5">
                   <Plus className="w-4 h-4 text-pink-500" />
-                  <span>Record New Purchase Invoice / Bill Note</span>
+                  <span>Record New Purchase Bill / Note</span>
                 </div>
 
                 <div className="grid grid-cols-4 gap-3">
@@ -634,7 +617,7 @@ export const VendorPage: React.FC = () => {
                 </div>
               </form>
 
-              {/* Chronological Ledger History (Scrollable container - Point 9) */}
+              {/* Chronological Ledger History */}
               <div className="space-y-2">
                 <div className="flex items-center justify-between">
                   <h3 className="font-bold text-xs text-slate-800 dark:text-white uppercase tracking-wider flex items-center gap-1.5">
@@ -678,7 +661,7 @@ export const VendorPage: React.FC = () => {
                                 {new Date(entry.created_at).toLocaleDateString('en-GB')}
                               </td>
                               <td className="py-2.5 px-3 font-semibold">
-                                {entry.notes || (isPaidEntry ? 'Payment to Vendor' : 'Purchase Inward')}
+                                {entry.notes || (isPaidEntry ? 'Payment to Vendor' : 'Purchase Bill')}
                               </td>
                               <td className="py-2.5 px-3 font-mono text-[11px] text-slate-500">
                                 {entry.reference_no || '-'}
@@ -700,19 +683,13 @@ export const VendorPage: React.FC = () => {
                                       setSettleNotes(`Payment against Bill #${entry.reference_no || ''}`);
                                       setIsSettleModalOpen(true);
                                     }}
-                                    className="px-2.5 py-1 bg-emerald-600 hover:bg-emerald-500 text-white rounded-lg text-[10px] font-bold shadow-xs transition-all active:scale-95 flex items-center gap-1 mx-auto"
-                                    title="Click to record payment against this due bill"
+                                    className="px-2 py-1 bg-emerald-50 text-emerald-700 hover:bg-emerald-100 rounded-lg font-bold text-[11px] border border-emerald-200 transition-colors"
                                   >
-                                    <CheckCircle2 className="w-3 h-3" />
-                                    <span>Mark as Paid</span>
+                                    Pay Bill
                                   </button>
                                 ) : (
-                                  <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
-                                    isPaidEntry 
-                                      ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300' 
-                                      : (entry.balance_after > 0 ? 'bg-amber-100 text-amber-800' : 'bg-slate-100 text-slate-600')
-                                  }`}>
-                                    {isPaidEntry ? '✓ Paid' : (entry.balance_after > 0 ? 'Due' : 'Settled')}
+                                  <span className="text-[10px] text-slate-400 font-semibold">
+                                    {isPaidEntry ? 'Paid' : 'Settled'}
                                   </span>
                                 )}
                               </td>
@@ -731,70 +708,92 @@ export const VendorPage: React.FC = () => {
 
       {/* Settle Due Modal */}
       {isSettleModalOpen && selectedVendorForLedger && (
-        <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center z-[100] p-4 select-none animate-in fade-in">
-          <div className="bg-white dark:bg-slate-900 rounded-3xl shadow-2xl border border-slate-200 dark:border-slate-800 w-full max-w-md overflow-hidden flex flex-col">
-            <div className="p-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between bg-slate-50 dark:bg-slate-800/60">
-              <h3 className="font-bold text-sm text-slate-800 dark:text-white flex items-center gap-1.5">
-                <CheckCircle2 className="w-4 h-4 text-emerald-500" />
-                Settle Outstanding Due
-              </h3>
-              <button onClick={() => setIsSettleModalOpen(false)} className="p-1 rounded-lg text-slate-400 hover:text-slate-600">
-                <X className="w-4 h-4" />
+        <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center z-50 p-4 select-none animate-in fade-in">
+          <div className="bg-white dark:bg-slate-900 rounded-3xl shadow-2xl border border-slate-200 dark:border-slate-800 w-full max-w-md overflow-hidden flex flex-col animate-in zoom-in-95 duration-150">
+            <div className="p-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between bg-emerald-50/50 dark:bg-emerald-950/20">
+              <div className="flex items-center space-x-2">
+                <div className="w-8 h-8 rounded-xl bg-emerald-100 dark:bg-emerald-900/50 text-emerald-600 flex items-center justify-center">
+                  <CheckCircle2 className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="font-bold text-slate-800 dark:text-white text-sm">
+                    Settle Supplier Due Payment
+                  </h3>
+                  <p className="text-[11px] text-slate-500">
+                    Pay {selectedVendorForLedger.name}
+                  </p>
+                </div>
+              </div>
+              <button onClick={() => setIsSettleModalOpen(false)} className="text-slate-400 hover:text-slate-600">
+                <X className="w-5 h-5" />
               </button>
             </div>
 
             <form onSubmit={handleSettleDue} className="p-5 space-y-3.5 text-xs">
-              <div>
-                <label className="block font-bold text-slate-700 dark:text-slate-300 mb-1">
-                  Payment Date
-                </label>
-                <input
-                  type="date"
-                  value={settleDate}
-                  onChange={(e) => setSettleDate(e.target.value)}
-                  className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-800 border rounded-xl font-mono"
-                  required
-                />
+              <div className="p-3 bg-slate-50 dark:bg-slate-800/40 rounded-2xl border text-center">
+                <span className="text-slate-400 text-[10px] font-bold uppercase block">
+                  Current Outstanding Due
+                </span>
+                <span className="text-xl font-black font-mono text-rose-600">
+                  {formatINR(selectedVendorForLedger.outstanding_due)}
+                </span>
               </div>
 
               <div>
                 <label className="block font-bold text-slate-700 dark:text-slate-300 mb-1">
-                  Amount Paying (₹) *
+                  Payment Amount (₹) *
                 </label>
                 <input
                   type="number"
                   min="1"
+                  max={selectedVendorForLedger.outstanding_due}
                   value={settleAmount || ''}
                   onChange={(e) => setSettleAmount(parseFloat(e.target.value) || 0)}
-                  className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-800 border rounded-xl font-mono font-black text-emerald-600 text-sm"
+                  className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-800 border rounded-xl font-mono font-bold text-sm text-emerald-600"
                   required
                 />
               </div>
 
-              <div>
-                <label className="block font-bold text-slate-700 dark:text-slate-300 mb-1">
-                  Payment Tender
-                </label>
-                <select
-                  value={settleMode}
-                  onChange={(e) => setSettleMode(e.target.value)}
-                  className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-800 border rounded-xl font-bold"
-                >
-                  <option value="UPI">UPI / GPay / PhonePe</option>
-                  <option value="BANK_TRANSFER">Bank Transfer (NEFT/RTGS)</option>
-                  <option value="CASH">Cash</option>
-                </select>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-bold text-slate-700 dark:text-slate-300 mb-1">
+                    Payment Date
+                  </label>
+                  <input
+                    type="date"
+                    value={settleDate}
+                    onChange={(e) => setSettleDate(e.target.value)}
+                    className="w-full px-3 py-1.5 bg-slate-50 dark:bg-slate-800 border rounded-xl font-mono text-xs"
+                    required
+                  />
+                </div>
+
+                <div>
+                  <label className="block font-bold text-slate-700 dark:text-slate-300 mb-1">
+                    Payment Mode
+                  </label>
+                  <select
+                    value={settleMode}
+                    onChange={(e) => setSettleMode(e.target.value)}
+                    className="w-full px-3 py-1.5 bg-slate-50 dark:bg-slate-800 border rounded-xl text-xs font-semibold"
+                  >
+                    <option value="UPI">UPI / GPay / PhonePe</option>
+                    <option value="CASH">Cash Drawer</option>
+                    <option value="BANK_TRANSFER">Direct Bank Transfer</option>
+                  </select>
+                </div>
               </div>
 
               <div>
                 <label className="block font-bold text-slate-700 dark:text-slate-300 mb-1">
-                  Notes
+                  Payment Reference / Note
                 </label>
                 <input
                   type="text"
                   value={settleNotes}
                   onChange={(e) => setSettleNotes(e.target.value)}
-                  className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-800 border rounded-xl"
+                  placeholder="e.g. Paid via GPay ref #8821"
+                  className="w-full px-3 py-1.5 bg-slate-50 dark:bg-slate-800 border rounded-xl text-xs"
                 />
               </div>
 

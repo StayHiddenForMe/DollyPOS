@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo } from 'react';
-import { useAdvisorStore, AdvisorTab } from '../store/advisorStore';
+import { useAdvisorStore, AdvisorTab, BISubTab } from '../store/advisorStore';
 import { BusinessIntelligenceDashboard } from '../components/bi/BusinessIntelligenceDashboard';
 import { 
   BarChart3,
@@ -49,7 +49,9 @@ export const SmartAdvisorPage: React.FC = () => {
     deadStockSummary,
     customerSegments,
     loading,
-    fetchData
+    fetchData,
+    biActiveSubTab,
+    setBiActiveSubTab
   } = useAdvisorStore();
 
   useEffect(() => {
@@ -80,26 +82,49 @@ export const SmartAdvisorPage: React.FC = () => {
         </button>
       </div>
 
-      {/* Tabs Switcher */}
+      {/* Unified Single-Row Tabs Switcher */}
       <div className="flex items-center space-x-1.5 bg-white dark:bg-slate-900 p-1.5 rounded-2xl border border-slate-200 dark:border-slate-800 w-fit text-xs font-bold overflow-x-auto max-w-full">
         {[
-          { id: 'BI_DASHBOARD', label: 'Business Intelligence & Analytics', icon: BarChart3 },
+          { id: 'VALUATION', label: 'Inventory Asset Valuation', icon: Layers },
+          { id: 'CATEGORIES', label: 'Category & Subcategory Matrix', icon: BarChart3 },
+          { id: 'SEASONAL', label: 'Seasonal & Peak Demand Intelligence', icon: Sparkles },
+          { id: 'PERFORMANCE', label: 'Product Performance & Movement', icon: TrendingUp },
           { id: 'DEADSTOCK', label: 'Dead Stock & Trapped Capital', icon: AlertTriangle },
           { id: 'CUSTOMERS', label: 'Customer VIP & Retention Cohorts', icon: Users },
-        ].map((tab) => (
-          <button
-            key={tab.id}
-            onClick={() => setActiveTab(tab.id as any)}
-            className={`flex items-center space-x-1.5 px-3.5 py-1.5 rounded-xl transition-all whitespace-nowrap ${
-              activeTab === tab.id
-                ? 'bg-indigo-600 text-white shadow-md shadow-indigo-600/30'
-                : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
-            }`}
-          >
-            <tab.icon className="w-3.5 h-3.5" />
-            <span>{tab.label}</span>
-          </button>
-        ))}
+        ].map((tab) => {
+          const isSelected =
+            activeTab === 'DEADSTOCK'
+              ? tab.id === 'DEADSTOCK'
+              : activeTab === 'CUSTOMERS'
+                ? tab.id === 'CUSTOMERS'
+                : biActiveSubTab === tab.id;
+
+          const handleTabSelect = () => {
+            if (tab.id === 'DEADSTOCK') {
+              setActiveTab('DEADSTOCK');
+            } else if (tab.id === 'CUSTOMERS') {
+              setActiveTab('CUSTOMERS');
+            } else {
+              setActiveTab('BI_DASHBOARD');
+              setBiActiveSubTab(tab.id as BISubTab);
+            }
+          };
+
+          return (
+            <button
+              key={tab.id}
+              onClick={handleTabSelect}
+              className={`flex items-center space-x-1.5 px-3.5 py-1.5 rounded-xl transition-all whitespace-nowrap active:scale-95 ${
+                isSelected
+                  ? 'bg-indigo-600 text-white shadow-md shadow-indigo-600/30'
+                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+              }`}
+            >
+              <tab.icon className="w-3.5 h-3.5" />
+              <span>{tab.label}</span>
+            </button>
+          );
+        })}
       </div>
 
       {/* Main Content Area */}

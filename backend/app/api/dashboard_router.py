@@ -11,7 +11,7 @@ router = APIRouter(tags=["Dashboard Intelligence"])
 def _build_dashboard_payload(db: Session, days: int = 30, start_date: Optional[str] = None, end_date: Optional[str] = None):
     summary = analytics_service.get_dashboard_summary(db)
     top_products = analytics_service.get_top_selling_products(db, limit=5)
-    dead_stock_preview = analytics_service.get_dead_stock(db, days=60)[:5]
+    dead_stock_preview = analytics_service.get_dead_stock(db, days=60, limit=5)
     charts = analytics_service.get_analytics_charts(db, days=days, start_date_str=start_date, end_date_str=end_date)
     
     return {

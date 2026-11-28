@@ -1,3 +1,4 @@
+import { CustomDateRangePicker } from '../components/reports/CustomDateRangePicker';
 import React, { useState, useEffect } from 'react';
 import api from '../utils/api';
 import { Category } from '../types';
@@ -26,15 +27,257 @@ import {
   AlertCircle,
   Plus,
   Tag,
-  Loader2
+  Loader2,
+  FileSpreadsheet,
+  Receipt,
+  Users,
+  Boxes,
+  CreditCard,
+  ArrowDownToLine,
+  CheckCircle2,
+  Wallet,
+  FileText,
+  Printer
 } from 'lucide-react';
 import { formatINR } from '../utils/formatters';
+import { printPnlReport } from '../utils/printPnlReport';
 
 export const ReportsPage: React.FC = () => {
-  const [activeTab, setActiveTab] = useState<'FINANCIAL' | 'CALENDAR'>('FINANCIAL');
+  const [activeTab, setActiveTab] = useState<'FINANCIAL' | 'ALL_REPORTS' | 'CALENDAR'>('FINANCIAL');
+
+  // All Reports Hub State
+  const [hubPeriod, setHubPeriod] = useState<'all' | 'daily' | 'monthly' | 'yearly' | 'custom'>('all');
+  const [hubCustomStartDate, setHubCustomStartDate] = useState<string>(() => {
+    const d = new Date();
+    d.setDate(d.getDate() - 30);
+    return d.toISOString().split('T')[0];
+  });
+  const [hubCustomEndDate, setHubCustomEndDate] = useState<string>(() => new Date().toISOString().split('T')[0]);
+  const [hubYear, setHubYear] = useState<number>(new Date().getFullYear());
+  const [hubSearchQuery, setHubSearchQuery] = useState<string>('');
+  const [downloadingHubReport, setDownloadingHubReport] = useState<string | null>(null);
+
+  const handlePrintPnlPdf = async () => {
+    try {
+      let url = `/reports/sales-summary?period=${hubPeriod}`;
+      if (hubPeriod === 'custom' && hubCustomStartDate) {
+        url += `&start_date=${hubCustomStartDate}&end_date=${hubCustomEndDate}`;
+      }
+      const res = await api.get(url);
+      const periodLabel = hubPeriod === 'custom'
+        ? `${hubCustomStartDate} to ${hubCustomEndDate}`
+        : hubPeriod.toUpperCase();
+      printPnlReport(res.data, periodLabel);
+    } catch (err) {
+      console.error('Failed to generate P&L PDF', err);
+      alert('Failed to generate P&L PDF. Please retry.');
+    }
+  };
+
+  const handleDownloadHubReport = async (reportKey: string, url: string, defaultFilename: string) => {
+    setDownloadingHubReport(reportKey);
+    try {
+      const res = await api.get(url, { responseType: 'blob', timeout: 180000 });
+      let filename = defaultFilename;
+      const contentDisposition = res.headers['content-disposition'] || res.headers['Content-Disposition'];
+      if (contentDisposition) {
+        const match = contentDisposition.match(/filename=(.+)/);
+        if (match && match[1]) {
+          filename = match[1].replace(/["';]/g, '').trim();
+        }
+      }
+      const blobUrl = window.URL.createObjectURL(new Blob([res.data]));
+      const link = document.createElement('a');
+      link.href = blobUrl;
+      link.setAttribute('download', filename);
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      window.URL.revokeObjectURL(blobUrl);
+    } catch (err: any) {
+      console.error(`Download failed for ${reportKey}:`, err);
+      alert(`Failed to download report. Please check server connectivity and retry.`);
+    } finally {
+      setDownloadingHubReport(null);
+    }
+  };
+
+  const buildHubPeriodUrl = (baseEndpoint: string) => {
+    if (hubPeriod === 'custom') {
+      return `${baseEndpoint}?period=custom&start_date=${hubCustomStartDate}&end_date=${hubCustomEndDate}`;
+    }
+    return `${baseEndpoint}?period=${hubPeriod}`;
+  };
+
+  const hubReports = [
+    {
+      id: 'sales_register',
+      title: 'Sales & Gross Profitability Register',
+      badge: 'Tax & Sales Audit',
+      badgeClass: 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/70 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-800',
+      icon: Receipt,
+      iconColor: 'text-emerald-600 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800',
+      format: 'Excel Spreadsheet (.xlsx)',
+      summary: 'Comprehensive transaction ledger including wholesale landed COGS, realized gross profit, taxable turnover, CGST/SGST splits, and customer payment reconciliation.',
+      keyMetrics: [
+        'Bill No & Time (IST)',
+        'Customer & Mode',
+        'Taxable Value (₹)',
+        'CGST & SGST (₹)',
+        'Landed COGS (₹)',
+        'Realized Gross Profit (₹)',
+        'Gross Margin %',
+        'Paid vs Due Balance'
+      ],
+      accountingRule: 'Revenue excluding GST liabilities minus actual landed wholesale product cost gives true Gross Trading Profit.',
+      getUrl: () => buildHubPeriodUrl('/reports/export/sales-excel'),
+      filename: `DollyToys_SalesProfitRegister_${hubPeriod}.xlsx`
+    },
+    {
+      id: 'pnl_statement',
+      title: 'Executive Profit & Loss (P&L) Statement',
+      badge: 'Income & Operations Audit',
+      badgeClass: 'bg-indigo-100 text-indigo-800 dark:bg-indigo-950/70 dark:text-indigo-300 border border-indigo-300 dark:border-indigo-800',
+      icon: DollarSign,
+      iconColor: 'text-indigo-600 dark:text-indigo-400 bg-indigo-50 dark:bg-indigo-950/50 border border-indigo-200 dark:border-indigo-800',
+      format: 'Excel Spreadsheet (.xlsx)',
+      summary: '4-Section formal income statement auditing Gross Turnover, Customer Cash Refunds, Net Operating Sales, Landed COGS, Itemized Store Expenses, and Take-Home Net Profit.',
+      keyMetrics: [
+        'Gross Sales Turnover',
+        'Returns & Cash Refunds',
+        'Net Sales Revenue',
+        'Wholesale COGS (₹)',
+        'Gross Trading Profit',
+        'Operating Overheads (OPEX)',
+        'Take-Home Net Profit & Margin %'
+      ],
+      accountingRule: 'Operating Profit = Gross Trading Margin − Store OPEX (Rent, Electricity, Logistics, Packaging, Staff food, Repairs).',
+      getUrl: () => buildHubPeriodUrl('/reports/export/pnl-excel'),
+      filename: `DollyToys_PNL_Statement_${hubPeriod}.xlsx`
+    },
+    {
+      id: 'inventory_valuation',
+      title: 'Inventory Asset Valuation & Stock Matrix',
+      badge: 'Asset & Capital Valuation',
+      badgeClass: 'bg-violet-100 text-violet-800 dark:bg-violet-950/70 dark:text-violet-300 border border-violet-300 dark:border-violet-800',
+      icon: Boxes,
+      iconColor: 'text-violet-600 dark:text-violet-400 bg-violet-50 dark:bg-violet-950/50 border border-violet-200 dark:border-violet-800',
+      format: 'Excel Spreadsheet (.xlsx)',
+      summary: 'Store-wide valuation matrix across all categories and departments. Reports total invested capital at landed cost, expected retail value, potential profit, and markup on cost.',
+      keyMetrics: [
+        'Total Stocked SKUs',
+        'Physical Stock Units',
+        'Invested Valuation (Cost)',
+        'Potential Retail Value',
+        'Potential Gross Profit',
+        'Potential Store Margin %',
+        'Markup on Cost %',
+        'Quarantined Damaged Stock'
+      ],
+      accountingRule: 'Fixed audit formula: Potential Margin = Profit ÷ Retail Value; Markup on Cost = Profit ÷ Wholesale Cost (with safe zero guards).',
+      getUrl: () => '/bi/inventory-valuation/export-excel',
+      filename: `DollyToys_InventoryValuation_${new Date().toISOString().slice(0, 10)}.xlsx`
+    },
+    {
+      id: 'inventory_ageing',
+      title: 'Inventory Ageing & Dead Stock Audit',
+      badge: 'Stock Velocity & Trapped Capital',
+      badgeClass: 'bg-amber-100 text-amber-800 dark:bg-amber-950/70 dark:text-amber-300 border border-amber-300 dark:border-amber-800',
+      icon: Clock,
+      iconColor: 'text-amber-600 dark:text-amber-400 bg-amber-50 dark:bg-amber-950/50 border border-amber-200 dark:border-amber-800',
+      format: 'Excel Spreadsheet (.xlsx)',
+      summary: 'Classifies every inventory item into 5 ageing holding buckets: 0-30 days, 31-60 days, 61-90 days, 91-180 days, and >180 days dead stock with trapped capital totals.',
+      keyMetrics: [
+        '0–30 Days Fresh Stock',
+        '31–60 Days Active',
+        '61–90 Days Normal',
+        '91–180 Days Slow-Moving',
+        '>180 Days Dead Stock',
+        'Days Held in Shop',
+        'Clearance Action Recommendations'
+      ],
+      accountingRule: 'Pinpoints idle working capital trapped in aging products so you can trigger clearance sales or discount schemes.',
+      getUrl: () => '/reports/export/inventory-ageing-excel',
+      filename: `DollyToys_InventoryAgeing_DeadStock_${new Date().toISOString().slice(0, 10)}.xlsx`
+    },
+    {
+      id: 'expense_register',
+      title: 'Itemized Expense Register & OPEX Audit',
+      badge: 'Operating Overheads',
+      badgeClass: 'bg-rose-100 text-rose-800 dark:bg-rose-950/70 dark:text-rose-300 border border-rose-300 dark:border-rose-800',
+      icon: CreditCard,
+      iconColor: 'text-rose-600 dark:text-rose-400 bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800',
+      format: 'Excel Spreadsheet (.xlsx)',
+      summary: 'Detailed ledger of daily store operating expenditures: Shop Rent, Electricity Bills, Transportation, Packaging & Carry bags, Staff Tea & Food, Repairs, and Marketing.',
+      keyMetrics: [
+        'Expense Date (IST)',
+        'Expense Category',
+        'Item Description & Notes',
+        'Payment Mode (Cash/UPI/Bank)',
+        'Amount (₹)',
+        'Recorded By'
+      ],
+      accountingRule: 'Tracks business overheads separately from inventory purchases to prevent overstating or understating product margins.',
+      getUrl: () => buildHubPeriodUrl('/reports/export/expenses-excel'),
+      filename: `DollyToys_ExpenseRegister_${hubPeriod}.xlsx`
+    },
+    {
+      id: 'customer_khata',
+      title: 'Customer Khata & Outstanding Dues Ledger',
+      badge: 'Credit Book & Debt Collection',
+      badgeClass: 'bg-teal-100 text-teal-800 dark:bg-teal-950/70 dark:text-teal-300 border border-teal-300 dark:border-teal-800',
+      icon: Users,
+      iconColor: 'text-teal-600 dark:text-teal-400 bg-teal-50 dark:bg-teal-950/50 border border-teal-200 dark:border-teal-800',
+      format: 'Excel Spreadsheet (.xlsx)',
+      summary: 'Customer credit ledger identifying all buyers with pending balance dues, total historical purchases, phone numbers, and visit counts for follow-ups.',
+      keyMetrics: [
+        'Customer Full Name',
+        'Mobile Phone Number',
+        'Current Outstanding Khata (₹)',
+        'Lifetime Purchases (₹)',
+        'Store Visits Count',
+        'Last Visit Date',
+        'Khata Follow-up Status'
+      ],
+      accountingRule: 'Tracks customer debt to prevent cash leakage and enable fast WhatsApp payment reminders.',
+      getUrl: () => '/reports/export/customer-khata-excel',
+      filename: `DollyToys_CustomerKhataDues_${new Date().toISOString().slice(0, 10)}.xlsx`
+    },
+    {
+      id: 'seasonal_performance',
+      title: 'Seasonal Demand & Festival Performance Matrix',
+      badge: 'Festival & Seasonal Batches',
+      badgeClass: 'bg-orange-100 text-orange-800 dark:bg-orange-950/70 dark:text-orange-300 border border-orange-300 dark:border-orange-800',
+      icon: Flame,
+      iconColor: 'text-orange-600 dark:text-orange-400 bg-orange-50 dark:bg-orange-950/50 border border-orange-200 dark:border-orange-800',
+      format: 'Excel Spreadsheet (.xlsx)',
+      summary: 'Season-by-season batch performance matrix for Raincoats, Navratri Chaniya Choli, Diwali Wear, Winter Sweaters, and School Items. Tracks sizes, sell-through %, and peak month.',
+      keyMetrics: [
+        'Seasonal Department & Batch',
+        'Sizes Stocked vs Sold',
+        'Sell-Through Clearance %',
+        'Gross Sales Revenue (₹)',
+        'Wholesale Cost (₹)',
+        'Earned Trading Margin (₹)',
+        'Peak Sales Month'
+      ],
+      accountingRule: 'Identifies which sizes sold out and exact peak calendar months to optimize advance booking orders with suppliers.',
+      getUrl: () => `/reports/export/seasonal-performance-excel?year=${hubYear}`,
+      filename: `DollyToys_SeasonalPerformance_${hubYear}.xlsx`
+    }
+  ];
+
+  const filteredHubReports = hubReports.filter(r => 
+    !hubSearchQuery.trim() ||
+    r.title.toLowerCase().includes(hubSearchQuery.toLowerCase()) ||
+    r.summary.toLowerCase().includes(hubSearchQuery.toLowerCase()) ||
+    r.badge.toLowerCase().includes(hubSearchQuery.toLowerCase()) ||
+    r.keyMetrics.some(m => m.toLowerCase().includes(hubSearchQuery.toLowerCase()))
+  );
+
 
   // Financial P&L Period State
-  const [period, setPeriod] = useState<'daily' | 'weekly' | 'monthly' | 'yearly' | 'custom'>('monthly');
+  const [period, setPeriod] = useState<'daily' | 'monthly' | 'yearly' | 'all' | 'custom'>('monthly');
   const [customStartDate, setCustomStartDate] = useState<string>(() => {
     const d = new Date();
     d.setDate(d.getDate() - 30);
@@ -238,7 +481,8 @@ export const ReportsPage: React.FC = () => {
         <div className="flex items-center space-x-1.5 bg-white dark:bg-slate-900 p-1.5 rounded-2xl border border-slate-200 dark:border-slate-800 text-xs font-bold shadow-xs">
           {[
             { id: 'FINANCIAL', label: '📊 Financial P&L', icon: DollarSign },
-            { id: 'CALENDAR', label: '🪔 Festival Event Calendar', icon: CalendarDays },
+            { id: 'ALL_REPORTS', label: '📋 All Reports Hub', icon: FileSpreadsheet },
+            { id: 'CALENDAR', label: '🪔 Festivals & Seasons', icon: CalendarDays },
           ].map((tab) => (
             <button
               key={tab.id}
@@ -261,59 +505,41 @@ export const ReportsPage: React.FC = () => {
           {/* Controls Bar: Periods + Custom Range Date Pickers + Excel Exports */}
           <div className="flex flex-wrap items-center justify-between gap-2 bg-white dark:bg-slate-900 p-3 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-xs text-xs">
             {/* Period Tabs */}
-            <div className="flex items-center space-x-1 bg-slate-100 dark:bg-slate-800 p-1 rounded-xl">
+            <div className="flex items-center space-x-1 bg-slate-100 dark:bg-slate-800 p-1 rounded-xl flex-wrap">
               {[
                 { id: 'daily', label: '⚡ Today' },
-                { id: 'weekly', label: '📅 Last 7 Days' },
                 { id: 'monthly', label: '📆 This Month' },
-                { id: 'yearly', label: '📊 This Year' },
+                { id: 'yearly', label: '📅 This Year' },
+                { id: 'all', label: '📁 All Time' },
                 { id: 'custom', label: '🎯 Custom Range' },
               ].map((p) => (
                 <button
                   key={p.id}
                   onClick={() => setPeriod(p.id as any)}
-                  className={`px-3 py-1.5 rounded-lg font-bold transition-all text-xs ${
+                  className={`px-3 py-1.5 rounded-lg font-bold transition-all text-xs flex items-center space-x-1.5 ${
                     period === p.id
                       ? 'bg-pink-600 text-white shadow-xs'
-                      : 'text-slate-600 dark:text-slate-400 hover:text-slate-900'
+                      : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
                   }`}
                 >
-                  {p.label}
+                  <span>{p.label}</span>
                 </button>
               ))}
             </div>
 
-            {/* Custom Date Pickers (Shown when Custom Range is active) */}
+            {/* Custom Date Range Picker (Shown when Custom Range is active) */}
             {period === 'custom' && (
-              <div className="flex items-center space-x-2 bg-pink-50/70 dark:bg-slate-800/80 p-1.5 rounded-xl border border-pink-200 dark:border-pink-900 animate-in fade-in">
-                <span className="font-bold text-[11px] text-pink-700 dark:text-pink-300">From:</span>
-                <input
-                  type="date"
-                  value={customStartDate}
-                  onChange={(e) => setCustomStartDate(e.target.value)}
-                  className="px-2 py-1 bg-white dark:bg-slate-900 border rounded-lg text-xs font-mono"
+              <div className="animate-in fade-in">
+                <CustomDateRangePicker
+                  startDate={customStartDate}
+                  endDate={customEndDate}
+                  onChange={(s, e) => {
+                    setCustomStartDate(s);
+                    setCustomEndDate(e);
+                  }}
+                  onApply={fetchReport}
+                  loading={loading}
                 />
-                <span className="font-bold text-[11px] text-pink-700 dark:text-pink-300">To:</span>
-                <input
-                  type="date"
-                  value={customEndDate}
-                  onChange={(e) => setCustomEndDate(e.target.value)}
-                  className="px-2 py-1 bg-white dark:bg-slate-900 border rounded-lg text-xs font-mono"
-                />
-                <button
-                  onClick={fetchReport}
-                  disabled={loading}
-                  className="px-3.5 py-1 bg-pink-600 hover:bg-pink-500 text-white font-bold rounded-lg text-xs shadow-xs flex items-center space-x-1.5 transition-all disabled:opacity-50"
-                >
-                  {loading ? (
-                    <>
-                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                      <span>Loading...</span>
-                    </>
-                  ) : (
-                    <span>Apply Range</span>
-                  )}
-                </button>
               </div>
             )}
 
@@ -325,11 +551,10 @@ export const ReportsPage: React.FC = () => {
                   onChange={(e) => setSalesExportPeriod(e.target.value)}
                   className="bg-transparent border-0 text-xs font-bold text-slate-700 dark:text-slate-300 focus:outline-none pr-1"
                 >
-                  <option value="weekly">📅 This Week (7 Days)</option>
-                  <option value="monthly">📆 This Month</option>
-                  <option value="yearly">📊 This Year</option>
-                  <option value="all">📁 All-Time Full Archive</option>
                   <option value="daily">⚡ Today Only</option>
+                  <option value="monthly">📆 This Month</option>
+                  <option value="yearly">📅 This Year</option>
+                  <option value="all">📁 All-Time Full Archive</option>
                   {period === 'custom' && <option value="custom">🎯 Custom Date Range</option>}
                 </select>
                 <button
@@ -357,70 +582,82 @@ export const ReportsPage: React.FC = () => {
           )}
 
           {/* Financial KPI Cards */}
-          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5 shrink-0">
-            <div className="p-3.5 bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-xs space-y-0.5">
+          <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-7 gap-2.5 shrink-0">
+            <div className="p-3.5 bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-xs flex flex-col justify-between space-y-1">
               <span className="text-[11px] font-bold text-slate-400 uppercase tracking-wider block">Gross Turnover</span>
-              <div className="text-lg sm:text-xl font-black font-mono text-slate-800 dark:text-white">
+              <div className="text-lg sm:text-xl font-black font-mono text-slate-800 dark:text-white truncate" title={formatINR(report?.total_sales ?? 0)}>
                 {formatINR(report?.total_sales ?? 0)}
               </div>
-              <span className="text-[10px] text-slate-400 block truncate">
-                {report?.bill_count ?? 0} Bills • {report?.total_units_sold ?? 0} Sold
+              <span className="text-[10px] text-slate-400 block leading-tight min-h-[28px]">
+                {report?.bill_count ?? 0} Bills • {report?.total_units_sold ?? 0} Items Sold
               </span>
             </div>
 
-            <div className="p-3.5 bg-white dark:bg-slate-900 rounded-2xl border border-amber-200/60 dark:border-amber-900/40 bg-amber-50/10 dark:bg-amber-950/10 shadow-xs space-y-0.5">
+            <div className="p-3.5 bg-white dark:bg-slate-900 rounded-2xl border border-amber-200/60 dark:border-amber-900/40 bg-amber-50/10 dark:bg-amber-950/10 shadow-xs flex flex-col justify-between space-y-1">
               <span className="text-[11px] font-bold text-amber-600 dark:text-amber-400 uppercase tracking-wider block">Returns & Refunds</span>
-              <div className="text-lg sm:text-xl font-black font-mono text-amber-600 dark:text-amber-400">
+              <div className="text-lg sm:text-xl font-black font-mono text-amber-600 dark:text-amber-400 truncate" title={formatINR(report?.total_refunds ?? 0)}>
                 {formatINR(report?.total_refunds ?? 0)}
               </div>
-              <span className="text-[10px] font-bold text-amber-600 dark:text-amber-400 block truncate">
+              <span className="text-[10px] font-bold text-amber-600 dark:text-amber-400 block leading-tight min-h-[28px]">
                 {(report?.cash_refunds ?? 0) > 0
                   ? `${formatINR(report?.cash_refunds)} Cash Out • ${report?.refund_count ?? 0} Returns`
                   : (report?.exchange_refunds ?? 0) > 0
-                    ? `${report?.refund_count ?? 0} Exchange (${formatINR(report?.exchange_refunds)})`
+                    ? `${report?.refund_count ?? 0} Exchanges (${formatINR(report?.exchange_refunds)})`
                     : `${report?.refund_count ?? 0} Return Vouchers`}
               </span>
             </div>
 
-            <div className="p-3.5 bg-white dark:bg-slate-900 rounded-2xl border border-blue-200/60 dark:border-blue-900/40 bg-blue-50/20 dark:bg-blue-950/10 shadow-xs space-y-0.5">
+            <div className="p-3.5 bg-white dark:bg-slate-900 rounded-2xl border border-purple-200/60 dark:border-purple-900/40 bg-purple-50/20 dark:bg-purple-950/10 shadow-xs flex flex-col justify-between space-y-1">
+              <span className="text-[11px] font-bold text-purple-600 dark:text-purple-400 uppercase tracking-wider block">Net GST Liability</span>
+              <div className="text-lg sm:text-xl font-black font-mono text-purple-600 dark:text-purple-400 truncate" title={formatINR(report?.net_tax ?? report?.total_tax ?? 0)}>
+                {formatINR(report?.net_tax ?? report?.total_tax ?? 0)}
+              </div>
+              <span className="text-[10px] font-bold text-purple-600 dark:text-purple-400 block leading-tight min-h-[28px]">
+                {(report?.returned_tax ?? 0) > 0
+                  ? `Collected ${formatINR(report?.gross_tax ?? 0)} − Refunded ${formatINR(report?.returned_tax ?? 0)}`
+                  : 'CGST + SGST (Tax Reserve)'}
+              </span>
+            </div>
+
+            <div className="p-3.5 bg-white dark:bg-slate-900 rounded-2xl border border-blue-200/60 dark:border-blue-900/40 bg-blue-50/20 dark:bg-blue-950/10 shadow-xs flex flex-col justify-between space-y-1">
               <span className="text-[11px] font-bold text-blue-600 dark:text-blue-400 uppercase tracking-wider block">COGS (Wholesale Cost)</span>
-              <div className="text-lg sm:text-xl font-black font-mono text-blue-600 dark:text-blue-400">
+              <div className="text-lg sm:text-xl font-black font-mono text-blue-600 dark:text-blue-400 truncate" title={formatINR(report?.total_cogs ?? 0)}>
                 {formatINR(report?.total_cogs ?? 0)}
               </div>
-              <span className="text-[10px] text-slate-400 block truncate">
+              <span className="text-[10px] text-slate-400 block leading-tight min-h-[28px]">
                 {(report?.returned_cogs ?? 0) > 0
                   ? `Net (Gross ${formatINR(report?.gross_cogs ?? 0)} − Restocked ${formatINR(report?.returned_cogs ?? 0)})`
                   : 'Wholesale Cost of Sold Items'}
               </span>
             </div>
 
-            <div className="p-3.5 bg-white dark:bg-slate-900 rounded-2xl border border-emerald-200/60 dark:border-emerald-900/40 bg-emerald-50/20 dark:bg-emerald-950/10 shadow-xs space-y-0.5">
+            <div className="p-3.5 bg-white dark:bg-slate-900 rounded-2xl border border-emerald-200/60 dark:border-emerald-900/40 bg-emerald-50/20 dark:bg-emerald-950/10 shadow-xs flex flex-col justify-between space-y-1">
               <span className="text-[11px] font-bold text-emerald-600 dark:text-emerald-400 uppercase tracking-wider block">Trading Gross Margin</span>
-              <div className="text-lg sm:text-xl font-black font-mono text-emerald-600 dark:text-emerald-400">
+              <div className="text-lg sm:text-xl font-black font-mono text-emerald-600 dark:text-emerald-400 truncate" title={formatINR(report?.gross_profit ?? 0)}>
                 {formatINR(report?.gross_profit ?? 0)}
               </div>
-              <span className="text-[10px] font-bold text-emerald-600 dark:text-emerald-400 block truncate">
+              <span className="text-[10px] font-bold text-emerald-600 dark:text-emerald-400 block leading-tight min-h-[28px]">
                 Margin: {report?.gross_margin_percent ?? 0}% (Net Sales − COGS)
               </span>
             </div>
 
-            <div className="p-3.5 bg-white dark:bg-slate-900 rounded-2xl border border-rose-200/60 dark:border-rose-900/40 shadow-xs space-y-0.5">
+            <div className="p-3.5 bg-white dark:bg-slate-900 rounded-2xl border border-rose-200/60 dark:border-rose-900/40 shadow-xs flex flex-col justify-between space-y-1">
               <span className="text-[11px] font-bold text-rose-600 dark:text-rose-400 uppercase tracking-wider block">Operating Expenses</span>
-              <div className="text-lg sm:text-xl font-black font-mono text-rose-600 dark:text-rose-400">
+              <div className="text-lg sm:text-xl font-black font-mono text-rose-600 dark:text-rose-400 truncate" title={formatINR(report?.expenses_total ?? 0)}>
                 {formatINR(report?.expenses_total ?? 0)}
               </div>
-              <span className="text-[10px] text-slate-400 block truncate">
-                Rent, Staff, Bills & Misc
+              <span className="text-[10px] text-slate-400 block leading-tight min-h-[28px]">
+                Shop Rent, Staff, Electricity & Misc
               </span>
             </div>
 
-            <div className="p-3.5 bg-gradient-to-tr from-pink-600 to-purple-600 text-white rounded-2xl shadow-md space-y-0.5">
+            <div className="p-3.5 bg-gradient-to-tr from-pink-600 to-purple-600 text-white rounded-2xl shadow-md flex flex-col justify-between space-y-1">
               <span className="text-[11px] font-bold text-pink-200 uppercase tracking-wider block">Take-Home Net Profit</span>
-              <div className="text-lg sm:text-xl font-black font-mono">
+              <div className="text-lg sm:text-xl font-black font-mono truncate" title={formatINR(report?.take_home_net_profit ?? 0)}>
                 {formatINR(report?.take_home_net_profit ?? 0)}
               </div>
-              <span className="text-[10px] text-pink-100 block truncate">
-                Turnover − Refunds − COGS − OPEX
+              <span className="text-[10px] text-pink-100 block leading-tight min-h-[28px]">
+                Turnover − Refunds − GST − COGS − OPEX
               </span>
             </div>
           </div>
@@ -433,17 +670,17 @@ export const ReportsPage: React.FC = () => {
               <span>−</span>
               <span>Cash Refunds ({formatINR(report?.cash_refunds ?? 0)})</span>
               <span>−</span>
+              <span className="font-bold text-purple-600 dark:text-purple-400">
+                Net GST ({formatINR(report?.net_tax ?? report?.total_tax ?? 0)}
+                {(report?.returned_tax ?? 0) > 0 ? ` [Collected ${formatINR(report?.gross_tax ?? 0)} − Refunded ${formatINR(report?.returned_tax ?? 0)}]` : ''})
+              </span>
+              <span>−</span>
               <span>Net COGS ({formatINR(report?.total_cogs ?? 0)})</span>
               <span>−</span>
               <span>Expenses ({formatINR(report?.expenses_total ?? 0)})</span>
               <span>=</span>
               <span className="font-bold text-pink-600 dark:text-pink-400 font-mono">Net Profit {formatINR(report?.take_home_net_profit ?? 0)}</span>
             </div>
-            {(report?.exchange_refunds ?? 0) > 0 && (
-              <span className="text-[10px] text-amber-600 dark:text-amber-400 bg-amber-50 dark:bg-amber-950/40 px-2 py-0.5 rounded-md font-medium">
-                ℹ️ {formatINR(report?.exchange_refunds)} was exchanged for goods (no cash deducted from drawer)
-              </span>
-            )}
           </div>
 
           {/* Fast Moving & Dead Stock Row */}
@@ -508,6 +745,216 @@ export const ReportsPage: React.FC = () => {
           </div>
         </div>
       )}
+      {/* TAB 2: ALL REPORTS HUB (CENTRALIZED DOWNLOAD CENTER) */}
+      {activeTab === 'ALL_REPORTS' && (
+        <div className="flex-1 flex flex-col space-y-3 overflow-hidden">
+          {/* Universal Controls Bar: Period Filter + Custom Range + Year + Search */}
+          <div className="flex flex-wrap items-center justify-between gap-2.5 bg-white dark:bg-slate-900 p-3 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-xs text-xs shrink-0">
+            {/* Period Filters */}
+            <div className="flex items-center space-x-1 bg-slate-100 dark:bg-slate-800 p-1 rounded-xl flex-wrap">
+              {[
+                { id: 'daily', label: '⚡ Today' },
+                { id: 'monthly', label: '📆 This Month' },
+                { id: 'yearly', label: '📅 This Year' },
+                { id: 'all', label: '📁 All Time' },
+                { id: 'custom', label: '🎯 Custom Range' },
+              ].map((p) => (
+                <button
+                  key={p.id}
+                  onClick={() => setHubPeriod(p.id as any)}
+                  className={`px-3 py-1.5 rounded-lg font-bold transition-all text-xs ${
+                    hubPeriod === p.id
+                      ? 'bg-pink-600 text-white shadow-xs'
+                      : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                  }`}
+                >
+                  {p.label}
+                </button>
+              ))}
+            </div>
+
+            {/* Custom Range Picker */}
+            {hubPeriod === 'custom' && (
+              <div className="animate-in fade-in">
+                <CustomDateRangePicker
+                  startDate={hubCustomStartDate}
+                  endDate={hubCustomEndDate}
+                  onChange={(s, e) => {
+                    setHubCustomStartDate(s);
+                    setHubCustomEndDate(e);
+                  }}
+                  showApplyButton={false}
+                  align="auto"
+                />
+              </div>
+            )}
+
+            {/* Right side: Seasonal Year Selector + Search Box */}
+            <div className="flex items-center space-x-2 flex-1 sm:flex-initial justify-end">
+              <div className="flex items-center space-x-1.5 bg-slate-50 dark:bg-slate-800/80 px-2.5 py-1 rounded-xl border border-slate-200 dark:border-slate-700">
+                <span className="text-[11px] font-bold text-slate-500">Seasonal Year:</span>
+                <select
+                  value={hubYear}
+                  onChange={(e) => setHubYear(Number(e.target.value))}
+                  className="bg-transparent border-0 font-bold text-xs text-pink-600 focus:outline-none"
+                >
+                  {[2024, 2025, 2026, 2027, 2028, 2029, 2030, 2031, 2032].map((y) => (
+                    <option key={y} value={y}>{y}</option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="relative w-48 sm:w-60">
+                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  placeholder="Filter reports by keyword..."
+                  value={hubSearchQuery}
+                  onChange={(e) => setHubSearchQuery(e.target.value)}
+                  className="w-full pl-8 pr-3 py-1.5 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-xs focus:outline-none focus:border-pink-500"
+                />
+              </div>
+            </div>
+          </div>
+
+          {/* Subheader Banner */}
+          <div className="px-4 py-2.5 bg-gradient-to-r from-pink-50 via-purple-50 to-indigo-50 dark:from-slate-900 dark:via-purple-950/20 dark:to-slate-900 border border-pink-100 dark:border-slate-800 rounded-2xl flex items-center justify-between shrink-0 text-xs">
+            <div className="flex items-center space-x-2">
+              <FileSpreadsheet className="w-4 h-4 text-pink-600" />
+              <span className="font-bold text-slate-700 dark:text-slate-200">
+                Centralized Business Audit & Financial Download Center
+              </span>
+              <span className="text-slate-400">•</span>
+              <span className="text-slate-500 dark:text-slate-400 text-[11px]">
+                Showing {filteredHubReports.length} of {hubReports.length} Official Registers • Formatted with Landed COGS, Realized Gross Margins, and Tax Liabilities
+              </span>
+            </div>
+            <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-100 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-800">
+              Active Range: {hubPeriod === 'custom' ? `${hubCustomStartDate} to ${hubCustomEndDate}` : hubPeriod.toUpperCase()}
+            </span>
+          </div>
+
+          {/* Reports Grid (2 columns on lg screens, scrollable) */}
+          <div className="flex-1 overflow-y-auto pr-1">
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-3 pb-2">
+              {filteredHubReports.map((item) => {
+                const IconComponent = item.icon;
+                const isDownloading = downloadingHubReport === item.id;
+
+                return (
+                  <div
+                    key={item.id}
+                    className="p-4 bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-xs hover:border-pink-300 dark:hover:border-pink-900/60 transition-all flex flex-col justify-between space-y-3"
+                  >
+                    <div>
+                      {/* Top Header: Badge, Format, Icon, Title */}
+                      <div className="flex items-start justify-between gap-2 mb-2">
+                        <div className="flex items-center space-x-2.5">
+                          <div className={`p-2 rounded-xl shrink-0 ${item.iconColor}`}>
+                            <IconComponent className="w-4 h-4" />
+                          </div>
+                          <div>
+                            <div className="flex items-center space-x-1.5 flex-wrap gap-y-1">
+                              <span className={`text-[9px] font-black uppercase px-2 py-0.5 rounded-md ${item.badgeClass}`}>
+                                {item.badge}
+                              </span>
+                              <span className="text-[9px] font-mono font-bold text-slate-400 bg-slate-100 dark:bg-slate-800 px-1.5 py-0.5 rounded">
+                                {item.format}
+                              </span>
+                            </div>
+                            <h3 className="font-bold text-sm text-slate-900 dark:text-white mt-1">
+                              {item.title}
+                            </h3>
+                          </div>
+                        </div>
+                      </div>
+
+                      {/* Summary */}
+                      <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
+                        {item.summary}
+                      </p>
+
+                      {/* Key Parameters Chips */}
+                      <div className="mt-2.5 pt-2.5 border-t border-slate-100 dark:border-slate-800/80">
+                        <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block mb-1">
+                          Audited Parameters & Columns:
+                        </span>
+                        <div className="flex flex-wrap gap-1">
+                          {item.keyMetrics.map((metric, mIdx) => (
+                            <span
+                              key={mIdx}
+                              className="text-[10px] px-2 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 font-medium"
+                            >
+                              {metric}
+                            </span>
+                          ))}
+                        </div>
+                      </div>
+
+                      {/* Accounting Note */}
+                      <div className="mt-2.5 px-2.5 py-1.5 rounded-xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200/60 dark:border-slate-700/60 text-[10px] text-slate-500 dark:text-slate-400 flex items-start space-x-1.5">
+                        <span className="font-bold text-slate-600 dark:text-slate-300 shrink-0">💡 Math Note:</span>
+                        <span>{item.accountingRule}</span>
+                      </div>
+                    </div>
+
+                    {/* Bottom Action Button */}
+                    <div className="pt-2 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between">
+                      <span className="text-[10px] text-slate-400 font-mono">
+                        Instant Excel Export (.xlsx)
+                      </span>
+                      <div className="flex items-center space-x-2">
+                        {item.id === 'pnl_statement' && (
+                          <button
+                            onClick={handlePrintPnlPdf}
+                            className="px-3.5 py-2 bg-indigo-600 hover:bg-indigo-500 text-white font-bold rounded-xl flex items-center space-x-1.5 text-xs shadow-xs transition-all cursor-pointer"
+                            title="Open print dialog to save Executive P&L as PDF with GST collected vs refunded tracking"
+                          >
+                            <Printer className="w-3.5 h-3.5" />
+                            <span>Print / Save PDF</span>
+                          </button>
+                        )}
+                        <button
+                          onClick={() => handleDownloadHubReport(item.id, item.getUrl(), item.filename)}
+                          disabled={isDownloading}
+                          className="px-4 py-2 bg-emerald-600 hover:bg-emerald-500 text-white font-bold rounded-xl flex items-center space-x-1.5 text-xs shadow-xs transition-all disabled:opacity-50 cursor-pointer"
+                        >
+                          {isDownloading ? (
+                            <>
+                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                              <span>Generating Report...</span>
+                            </>
+                          ) : (
+                            <>
+                              <Download className="w-3.5 h-3.5" />
+                              <span>Download Excel (.xlsx)</span>
+                            </>
+                          )}
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+
+            {filteredHubReports.length === 0 && (
+              <div className="text-center py-16 bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 space-y-2">
+                <Search className="w-8 h-8 text-slate-300 dark:text-slate-600 mx-auto" />
+                <h4 className="font-bold text-sm text-slate-700 dark:text-slate-300">No matching reports found</h4>
+                <p className="text-xs text-slate-400">Try searching with a different keyword like "sales", "cogs", "tax", "pnl", or "stock".</p>
+                <button
+                  onClick={() => setHubSearchQuery('')}
+                  className="px-3 py-1.5 bg-slate-100 dark:bg-slate-800 rounded-xl text-xs font-bold text-pink-600 hover:bg-pink-50"
+                >
+                  Clear Search Filter
+                </button>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
       {/* TAB 2: PERPETUAL INDIAN FESTIVAL & SEASONAL CALENDAR */}
       {activeTab === 'CALENDAR' && (
         <div className="flex-1 bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-xs p-4 flex flex-col space-y-3 overflow-hidden">

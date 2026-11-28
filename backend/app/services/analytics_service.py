@@ -67,7 +67,7 @@ class AnalyticsService:
         today_cash_refunds = db.query(func.coalesce(func.sum(ReturnOrder.total_refund_amount), 0.0)).filter(
             ReturnOrder.created_at >= today_start,
             ReturnOrder.created_at <= today_end,
-            ReturnOrder.return_type.in_([ReturnType.REFUND_CASH, ReturnType.REFUND_UPI, ReturnType.STORE_CREDIT])
+            ReturnOrder.return_type.in_([ReturnType.REFUND_CASH, ReturnType.REFUND_UPI])
         ).scalar() or 0.0
 
         # Today's Returned Restocked COGS (items in saleable condition placed back in shop)
@@ -87,8 +87,35 @@ class AnalyticsService:
             ReturnItem.restocked == True
         ).scalar() or 0.0
 
+        # Today's Net GST Liability (Govt tax reserve that cannot be pocketed as store gross turnover)
+        today_gross_tax = db.query(func.coalesce(func.sum(Invoice.tax_amount), 0.0)).filter(
+            Invoice.created_at >= today_start,
+            Invoice.created_at <= today_end,
+            Invoice.is_cancelled == False,
+            Invoice.is_held == False
+        ).scalar() or 0.0
+
+        today_returned_tax = db.query(
+            func.coalesce(
+                func.sum(
+                    case(
+                        (ReturnItem.tax_amount > 0.0, ReturnItem.tax_amount),
+                        else_=((ReturnItem.refund_price * func.coalesce(ReturnItem.tax_percent, 0.0) / 100.0) * ReturnItem.quantity)
+                    )
+                ),
+                0.0
+            )
+        ).select_from(ReturnItem)\
+         .join(ReturnOrder, ReturnOrder.id == ReturnItem.return_id)\
+         .filter(
+            ReturnOrder.created_at >= today_start,
+            ReturnOrder.created_at <= today_end
+        ).scalar() or 0.0
+
+        today_net_tax = max(0.0, float(today_gross_tax) - float(today_returned_tax))
+
         today_net_cogs = max(0.0, float(today_gross_cogs) - float(today_returned_cogs))
-        today_net_sales = max(0.0, today_sales - float(today_cash_refunds))
+        today_net_sales = max(0.0, today_sales - float(today_cash_refunds) - float(today_net_tax))
         today_gross_profit = today_net_sales - float(today_net_cogs)
         today_net_profit = today_gross_profit - float(today_expenses)
 
@@ -109,7 +136,7 @@ class AnalyticsService:
         month_cash_refunds = db.query(func.coalesce(func.sum(ReturnOrder.total_refund_amount), 0.0)).filter(
             ReturnOrder.created_at >= month_start,
             ReturnOrder.created_at <= month_end,
-            ReturnOrder.return_type.in_([ReturnType.REFUND_CASH, ReturnType.REFUND_UPI, ReturnType.STORE_CREDIT])
+            ReturnOrder.return_type.in_([ReturnType.REFUND_CASH, ReturnType.REFUND_UPI])
         ).scalar() or 0.0
 
         month_net_sales = max(0.0, float(month_sales or 0.0) - float(month_cash_refunds or 0.0))
@@ -258,7 +285,7 @@ class AnalyticsService:
             ).filter(
                 ReturnOrder.created_at >= start_date,
                 ReturnOrder.created_at <= end_date,
-                ReturnOrder.return_type.in_([ReturnType.REFUND_CASH, ReturnType.REFUND_UPI, ReturnType.STORE_CREDIT])
+                ReturnOrder.return_type.in_([ReturnType.REFUND_CASH, ReturnType.REFUND_UPI])
             ).group_by(ret_day_expr).all()
 
             daily_ret_cogs_query = db.query(
@@ -479,7 +506,7 @@ class AnalyticsService:
             ).filter(
                 ReturnOrder.created_at >= start_date,
                 ReturnOrder.created_at <= end_date,
-                ReturnOrder.return_type.in_([ReturnType.REFUND_CASH, ReturnType.REFUND_UPI, ReturnType.STORE_CREDIT])
+                ReturnOrder.return_type.in_([ReturnType.REFUND_CASH, ReturnType.REFUND_UPI])
             ).group_by(ret_month_expr).all()
 
             monthly_ret_cogs_query = db.query(

@@ -191,6 +191,12 @@ export const ThermalReceiptView: React.FC<ThermalReceiptViewProps> = ({ receiptD
                 <span>Time: <span className="font-bold text-black">{receiptData.bill_date.split(' ').slice(1).join(' ')}</span></span>
                 <span>Mode: <strong className="font-black text-black">{receiptData.payment_mode}</strong></span>
               </div>
+              {receiptData.original_bill_number && (
+                <div className="flex justify-between pt-0.5 text-[10.5px]">
+                  <span>Orig Bill: <strong className="font-bold text-black">{receiptData.original_bill_number}</strong></span>
+                </div>
+              )}
+
             </div>
 
             {/* Items Table */}
@@ -205,10 +211,32 @@ export const ThermalReceiptView: React.FC<ThermalReceiptViewProps> = ({ receiptD
               <div className="border-b border-dashed border-black mb-1"></div>
 
               <div className="divide-y divide-dotted divide-black">
+                {/* Returned Goods (Credit) if this was an exchange */}
+                {receiptData.is_exchange && receiptData.returned_items?.map((r: any, idx: number) => {
+                  const grossPrice = r.gross_unit_price || r.unit_price || r.refund_price || 0;
+                  return (
+                    <div key={`ret-${idx}`} className="py-1 flex justify-between items-start text-[10.5px] text-black">
+                      <div className="flex-1 min-w-0 pr-1.5 flex flex-col text-left">
+                        <span className="font-bold text-black line-clamp-2 leading-tight break-words">[RETURN] {formatBillItemName(r.item_name)}</span>
+                        <span className="text-[10px] font-semibold text-black">
+                          {r.size ? `Sz:${r.size} ` : ''}{r.color ? `Col:${r.color} ` : ''}
+                          {Number(r.tax_percent || 0) > 0 ? `(GST ${r.tax_percent}%)` : ''}
+                        </span>
+                      </div>
+                      <span className="w-7 text-center font-black text-black shrink-0">{r.quantity}</span>
+                      <span className="w-14 text-right font-bold text-black shrink-0 pr-2">₹{grossPrice.toFixed(2)}</span>
+                      <span className="w-16 text-right font-black text-black shrink-0">-₹{(grossPrice * r.quantity).toFixed(2)}</span>
+                    </div>
+                  );
+                })}
+
+                {/* Replacement / Invoiced Items */}
                 {receiptData.items.map((item: any, idx: number) => (
                   <div key={idx} className="py-1 flex justify-between items-start text-[10.5px] text-black">
                     <div className="flex-1 min-w-0 pr-1.5 flex flex-col text-left">
-                      <span className="font-bold text-black line-clamp-2 leading-tight break-words">{formatBillItemName(item.item_name)}</span>
+                      <span className="font-bold text-black line-clamp-2 leading-tight break-words">
+                        {receiptData.is_exchange ? `[EXCH] ${formatBillItemName(item.item_name)}` : formatBillItemName(item.item_name)}
+                      </span>
                       {(item.size || item.color || Number(item.tax_percent || 0) > 0) && (
                         <span className="text-[10px] font-bold text-black">
                           {item.size ? `Sz:${item.size} ` : ''}{item.color ? `Col:${item.color} ` : ''}
@@ -218,13 +246,60 @@ export const ThermalReceiptView: React.FC<ThermalReceiptViewProps> = ({ receiptD
                     </div>
                     <span className="w-7 text-center font-black text-black shrink-0">{item.quantity}</span>
                     <span className="w-14 text-right font-bold text-black shrink-0 pr-2">₹{item.unit_price}</span>
-                    <span className="w-16 text-right font-black text-black shrink-0">₹{item.total_price}</span>
+                    <span className="w-16 text-right font-black text-black shrink-0">
+                      {receiptData.is_exchange ? `+₹${item.total_price}` : `₹${item.total_price}`}
+                    </span>
                   </div>
                 ))}
               </div>
             </div>
 
             {/* Financial Summary */}
+            {receiptData.is_exchange && receiptData.returned_items?.length > 0 ? (
+              <div className="py-2 border-b border-dashed border-black space-y-1 text-[11px] text-black font-semibold">
+                <div className="flex justify-between">
+                  <span>Return Credit:</span>
+                  <span className="font-bold text-black">- {formatINR(receiptData.total_returned_value || receiptData.discount_amount)}</span>
+                </div>
+                <div className="flex justify-between">
+                  <span>New Exchange Items:</span>
+                  <span className="font-bold text-black">+ {formatINR(receiptData.total_new_items_value || (receiptData.subtotal + Number(totalTaxVal)))}</span>
+                </div>
+
+                {Number(totalTaxVal) > 0 && (
+                  <>
+                    <div className="flex justify-between text-[10.5px]">
+                      <span>CGST:</span>
+                      <span>₹{cgstVal}</span>
+                    </div>
+                    <div className="flex justify-between text-[10.5px]">
+                      <span>SGST:</span>
+                      <span>₹{sgstVal}</span>
+                    </div>
+                    <div className="flex justify-between font-bold">
+                      <span>Total GST:</span>
+                      <span>₹{totalTaxVal}</span>
+                    </div>
+                  </>
+                )}
+
+                {/* Net Settlement */}
+                <div className="flex justify-between items-center font-black text-[13px] pt-1.5 border-t border-black text-black">
+                  <span>NET SETTLEMENT:</span>
+                  <span>
+                    {receiptData.net_difference > 0
+                      ? `Collected: ${formatINR(receiptData.net_difference)}`
+                      : (receiptData.net_difference < 0 ? `Refunded: ${formatINR(Math.abs(receiptData.net_difference))}` : '₹0.00 (Even)')}
+                  </span>
+                </div>
+
+                {/* No of items & Total Quantity */}
+                <div className="border-t border-dotted border-black pt-1.5 mt-1 text-[11px] font-bold text-black flex justify-between">
+                  <span>No of items : <strong className="font-black text-black">{(receiptData.returned_items?.length || 0) + (receiptData.items?.length || 0)}</strong></span>
+                  <span>Total Quantity : <strong className="font-black text-black">{(receiptData.returned_items?.reduce((s: number, i: any) => s + (i.quantity || 0), 0) || 0) + (receiptData.items?.reduce((s: number, i: any) => s + (i.quantity || 0), 0) || 0)}</strong></span>
+                </div>
+              </div>
+            ) : (
             <div className="py-2 border-b border-dashed border-black space-y-1 text-[11px] text-black font-semibold">
               {/* Conditional Subtotal: Show ONLY when discount, tax, or extra charges are actually > 0 */}
               {(Number(receiptData.discount_amount || 0) > 0 || Number(receiptData.tax_amount || 0) > 0 || Number(receiptData.extra_charges_amount || 0) > 0) ? (
@@ -235,7 +310,7 @@ export const ThermalReceiptView: React.FC<ThermalReceiptViewProps> = ({ receiptD
                   </div>
                   {Number(receiptData.discount_amount || 0) > 0 && (
                     <div className="flex justify-between font-bold">
-                      <span>Discount:</span>
+                      <span>{receiptData.discount_type === 'RETURN_EXCHANGE' ? 'Exchange Credit:' : 'Discount:'}</span>
                       <span>-₹{receiptData.discount_amount}</span>
                     </div>
                   )}
@@ -292,14 +367,14 @@ export const ThermalReceiptView: React.FC<ThermalReceiptViewProps> = ({ receiptD
               {/* Exactly ONE solid line before GRAND TOTAL */}
               <div className="flex justify-between font-black text-[15px] pt-1 border-t border-black text-black">
                 <span>GRAND TOTAL:</span>
-                <span>₹{receiptData.grand_total}</span>
+                <span>₹{Number(receiptData.grand_total || 0).toFixed(2)}</span>
               </div>
               
               {/* Change / Due */}
               {(Number(receiptData.change_amount || 0) > 0 || Number(receiptData.due_amount || 0) > 0) ? (
                 <div className="flex justify-between text-[10.5px] font-bold text-black">
-                  {Number(receiptData.change_amount || 0) > 0 ? <span>Change: ₹{receiptData.change_amount}</span> : null}
-                  {Number(receiptData.due_amount || 0) > 0 ? <span>Khata Due: ₹{receiptData.due_amount}</span> : null}
+                  {Number(receiptData.change_amount || 0) > 0 ? <span>Change: ₹{Number(receiptData.change_amount || 0).toFixed(2)}</span> : null}
+                  {Number(receiptData.due_amount || 0) > 0 ? <span>Khata Due: ₹{Number(receiptData.due_amount || 0).toFixed(2)}</span> : null}
                 </div>
               ) : null}
 
@@ -309,6 +384,7 @@ export const ThermalReceiptView: React.FC<ThermalReceiptViewProps> = ({ receiptD
                 <span>Total Quantity : <strong className="font-black text-black">{totalQty}</strong></span>
               </div>
             </div>
+            )}
 
             {/* Dynamic UPI QR Embedded */}
             {receiptData.upi_qr_base64 && receiptData.show_upi_qr_on_bill !== false && (

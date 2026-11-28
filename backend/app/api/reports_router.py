@@ -20,8 +20,11 @@ from app.models.product import Product
 from app.models.category import Category, Subcategory
 from app.models.customer import Customer
 from app.models.vendor import Vendor
+from app.models.purchase import Purchase, PurchaseItem
 from app.models.return_order import ReturnOrder, ReturnType
 from app.services.analytics_service import analytics_service
+from app.models.financial_year import FinancialYear
+from app.services.accounting_service import accounting_service
 from app.core.timezone import (
     get_ist_now,
     get_ist_today,
@@ -35,13 +38,36 @@ router = APIRouter(prefix="/reports", tags=["Reports & Analytics"])
 
 @router.get("/sales-summary")
 def get_sales_report(
-    period: str = Query("monthly", description="daily, weekly, monthly, yearly, custom"),
+    period: str = Query("monthly", description="daily, weekly, monthly, yearly, fy, all, custom"),
     start_date: Optional[str] = Query(None, description="YYYY-MM-DD for custom range"),
     end_date: Optional[str] = Query(None, description="YYYY-MM-DD for custom range"),
+    fy_code: Optional[str] = Query(None, description="e.g. FY 2026-27"),
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
-    if period == "custom" and start_date:
+    fy_label = None
+    clean_fy = None if (fy_code is None or hasattr(fy_code, 'default')) else (str(fy_code).strip() or None)
+    clean_period = str(period.default if hasattr(period, 'default') else period or "monthly")
+    if (clean_period in ["fy", "current_fy", "previous_fy"]) or clean_fy:
+        if clean_fy:
+            fy_obj = db.query(FinancialYear).filter(FinancialYear.fy_code == clean_fy).first()
+        elif clean_period == "previous_fy":
+            curr_fy = accounting_service.get_or_create_current_fy(db)
+            prev_code = f"FY {curr_fy.start_date.year - 1}-{str(curr_fy.end_date.year - 1)[-2:]}"
+            fy_obj = db.query(FinancialYear).filter(FinancialYear.fy_code == prev_code).first()
+        else:
+            fy_obj = accounting_service.get_or_create_current_fy(db)
+
+        if fy_obj:
+            start_dt, _ = get_ist_day_bounds_in_utc(fy_obj.start_date)
+            _, end_dt = get_ist_day_bounds_in_utc(fy_obj.end_date)
+            fy_label = fy_obj.fy_code
+        else:
+            start_dt, end_dt = get_ist_year_bounds_in_utc()
+    elif period == "all":
+        start_dt = datetime(2000, 1, 1, 0, 0, 0)
+        _, end_dt = get_ist_day_bounds_in_utc()
+    elif period == "custom" and start_date:
         s_date = datetime.strptime(start_date.strip(), "%Y-%m-%d").date() if len(start_date.strip()) == 10 else datetime.fromisoformat(start_date).date()
         e_date = datetime.strptime(end_date.strip(), "%Y-%m-%d").date() if (end_date and len(end_date.strip()) == 10) else (datetime.fromisoformat(end_date).date() if end_date else get_ist_today())
         start_dt, _ = get_ist_day_bounds_in_utc(s_date)
@@ -100,7 +126,6 @@ def get_sales_report(
     total_refunds = sum(r.total_refund_amount for r in refunds)
     cash_refunds = sum(r.total_refund_amount for r in refunds if r.return_type in [ReturnType.REFUND_CASH, ReturnType.REFUND_UPI])
     exchange_refunds = sum(r.total_refund_amount for r in refunds if r.return_type == ReturnType.EXCHANGE)
-    store_credit_refunds = sum(r.total_refund_amount for r in refunds if r.return_type == ReturnType.STORE_CREDIT)
     refund_count = len(refunds)
 
     # Calculate returned COGS (wholesale cost of items restocked into inventory)
@@ -129,10 +154,21 @@ def get_sales_report(
 
     net_cogs = max(0.0, total_cogs - returned_cogs)
 
-    # Net Sales: Real turnover kept by store.
-    # Deducts Cash/UPI refunds and store credit issued out of the till.
+    # Returned GST: Tax reversed on customer returns (Credit Note rule)
+    returned_tax = 0.0
+    for r in refunds:
+        for itm in r.items:
+            t_amt = float(itm.tax_amount or 0.0)
+            if t_amt <= 0.0 and itm.tax_percent:
+                t_amt = round((float(itm.refund_price or 0.0) * float(itm.tax_percent) / 100.0) * itm.quantity, 2)
+            returned_tax += t_amt
+
+    net_tax = max(0.0, total_tax - returned_tax)
+
+    # Net Sales: Real turnover kept by store excluding net tax liability.
+    # Deducts Cash/UPI refunds, store credit issued out of the till, and net GST collected (which is owed to the government).
     # Note: Exchange returns are item swaps where the replacement invoice grand_total was already adjusted.
-    net_sales = max(0.0, total_sales - (cash_refunds + store_credit_refunds))
+    net_sales = max(0.0, total_sales - cash_refunds - net_tax)
 
     gross_profit = round(net_sales - net_cogs, 2)
     gross_margin_percent = round((gross_profit / net_sales * 100), 2) if net_sales > 0 else 0.0
@@ -177,6 +213,7 @@ def get_sales_report(
 
     return {
         "period": period,
+        "fy_code": fy_label or (accounting_service.get_or_create_current_fy(db).fy_code),
         "start_date": start_dt.isoformat(),
         "end_date": end_dt.isoformat(),
         "bill_count": bill_count,
@@ -189,12 +226,15 @@ def get_sales_report(
         "gross_margin_percent": gross_margin_percent,
         "total_units_sold": total_units_sold,
         "avg_bill_value": avg_bill_value,
-        "total_tax": round(total_tax, 2),
+        "total_tax": round(net_tax, 2),
+        "gross_tax": round(total_tax, 2),
+        "returned_tax": round(returned_tax, 2),
+        "net_tax": round(net_tax, 2),
         "total_discount": round(total_discount, 2),
         "total_refunds": round(total_refunds, 2),
         "cash_refunds": round(cash_refunds, 2),
         "exchange_refunds": round(exchange_refunds, 2),
-        "store_credit_refunds": round(store_credit_refunds, 2),
+        "store_credit_refunds": 0.0,
         "refund_count": refund_count,
         "cash_total": round(cash_total, 2),
         "upi_total": round(upi_total, 2),
@@ -222,7 +262,7 @@ def get_yoy_comparison(
     monthly seasonality with peak detection, attribute breakdown (sleeves, department),
     subcategory growth & profitability matrix, and itemized product performance ranking.
     """
-    clean_q = query.strip()
+    clean_q = (query.default if hasattr(query, 'default') else str(query or "")).strip() or "Raincoat"
     ist_now = get_ist_now()
     current_year = ist_now.year
 
@@ -509,8 +549,8 @@ def get_yoy_comparison(
             "name": p.name,
             "barcode": p.barcode,
             "sku": p.sku or "",
-            "size": p.size or "Standard",
-            "color": p.color or "Standard",
+            "size": p.size or "",
+            "color": p.color or "",
             "category_name": p.category.name if p.category else "",
             "subcategory_name": p.subcategory.name if p.subcategory else "",
             "purchase_price": p.purchase_price,
@@ -536,12 +576,12 @@ def get_yoy_comparison(
     size_damage_map = defaultdict(int)
 
     for item, _ in items_query:
-        sz = (item.size or "Standard").strip().upper()
+        sz = (item.size or "No Size").strip().upper()
         size_sold_map[sz]["sold_units"] += item.quantity
         size_sold_map[sz]["revenue"] += item.total_price
 
     for p in matching_prods:
-        sz = (p.size or "Standard").strip().upper()
+        sz = (p.size or "No Size").strip().upper()
         size_stock_map[sz] += p.stock_quantity
         size_damage_map[sz] += (p.damaged_quantity or 0)
 
@@ -1103,6 +1143,35 @@ def delete_custom_festival_item(
 
     return {"success": True, "message": "Item deleted"}
 
+def resolve_report_dates(period: str, start_date: Optional[str] = None, end_date: Optional[str] = None):
+    start_dt, end_dt = None, None
+    clean_p = (period or "").lower().strip()
+    if clean_p in ["daily", "today", "day"]:
+        start_dt, end_dt = get_ist_day_bounds_in_utc()
+    elif clean_p in ["weekly", "week", "7days"]:
+        _, end_dt = get_ist_day_bounds_in_utc()
+        start_dt = end_dt - timedelta(days=7)
+    elif clean_p in ["monthly", "month", "30days", "this_month"]:
+        start_dt, end_dt = get_ist_month_bounds_in_utc()
+    elif clean_p in ["current_fy", "fy", "financial_year"]:
+        today = get_ist_today()
+        start_yr = today.year if today.month >= 4 else today.year - 1
+        start_dt, _ = get_ist_day_bounds_in_utc(date(start_yr, 4, 1))
+        _, end_dt = get_ist_day_bounds_in_utc(date(start_yr + 1, 3, 31))
+    elif clean_p in ["previous_fy", "prev_fy"]:
+        today = get_ist_today()
+        start_yr = (today.year if today.month >= 4 else today.year - 1) - 1
+        start_dt, _ = get_ist_day_bounds_in_utc(date(start_yr, 4, 1))
+        _, end_dt = get_ist_day_bounds_in_utc(date(start_yr + 1, 3, 31))
+    elif clean_p in ["yearly", "year", "1year", "this_year"]:
+        start_dt, end_dt = get_ist_year_bounds_in_utc()
+    elif (clean_p == "custom" and start_date) or start_date:
+        s_date = datetime.strptime(start_date.strip(), "%Y-%m-%d").date() if len(start_date.strip()) == 10 else datetime.fromisoformat(start_date).date()
+        e_date = datetime.strptime(end_date.strip(), "%Y-%m-%d").date() if (end_date and len(end_date.strip()) == 10) else (datetime.fromisoformat(end_date).date() if end_date else get_ist_today())
+        start_dt, _ = get_ist_day_bounds_in_utc(s_date)
+        _, end_dt = get_ist_day_bounds_in_utc(e_date)
+    return start_dt, end_dt
+
 @router.get("/export/sales-excel")
 def export_sales_excel(
     period: str = Query("all", description="daily, weekly, monthly, yearly, all, custom"),
@@ -1111,80 +1180,567 @@ def export_sales_excel(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
-    query = db.query(Invoice).filter(Invoice.is_cancelled == False, Invoice.is_held == False)
-
-    if period == "all":
-        pass
-    elif period in ["daily", "today", "day"]:
-        start_dt, end_dt = get_ist_day_bounds_in_utc()
-        query = query.filter(Invoice.created_at >= start_dt, Invoice.created_at <= end_dt)
-    elif period in ["weekly", "week", "7days"]:
-        _, end_dt = get_ist_day_bounds_in_utc()
-        start_dt = end_dt - timedelta(days=7)
-        query = query.filter(Invoice.created_at >= start_dt, Invoice.created_at <= end_dt)
-    elif period in ["monthly", "month", "30days"]:
-        start_dt, end_dt = get_ist_month_bounds_in_utc()
-        query = query.filter(Invoice.created_at >= start_dt, Invoice.created_at <= end_dt)
-    elif period in ["yearly", "year", "1year"]:
-        start_dt, end_dt = get_ist_year_bounds_in_utc()
-        query = query.filter(Invoice.created_at >= start_dt, Invoice.created_at <= end_dt)
-    elif period == "custom" and start_date:
-        s_date = datetime.strptime(start_date.strip(), "%Y-%m-%d").date() if len(start_date.strip()) == 10 else datetime.fromisoformat(start_date).date()
-        e_date = datetime.strptime(end_date.strip(), "%Y-%m-%d").date() if (end_date and len(end_date.strip()) == 10) else (datetime.fromisoformat(end_date).date() if end_date else get_ist_today())
-        start_dt, _ = get_ist_day_bounds_in_utc(s_date)
-        _, end_dt = get_ist_day_bounds_in_utc(e_date)
-        query = query.filter(Invoice.created_at >= start_dt, Invoice.created_at <= end_dt)
-    elif start_date:
-        s_date = datetime.strptime(start_date.strip(), "%Y-%m-%d").date() if len(start_date.strip()) == 10 else datetime.fromisoformat(start_date).date()
-        e_date = datetime.strptime(end_date.strip(), "%Y-%m-%d").date() if (end_date and len(end_date.strip()) == 10) else (datetime.fromisoformat(end_date).date() if end_date else get_ist_today())
-        start_dt, _ = get_ist_day_bounds_in_utc(s_date)
-        _, end_dt = get_ist_day_bounds_in_utc(e_date)
+    """
+    Upgraded Sales & Profitability Register:
+    Includes Invoices and Standalone Return Vouchers (RET...), COGS, Realized Gross Profit, 
+    Gross Margin %, Taxable Value, CGST, and SGST.
+    """
+    start_dt, end_dt = resolve_report_dates(period, start_date, end_date)
+    query = db.query(Invoice).options(joinedload(Invoice.items)).filter(Invoice.is_cancelled == False, Invoice.is_held == False)
+    if start_dt and end_dt:
         query = query.filter(Invoice.created_at >= start_dt, Invoice.created_at <= end_dt)
 
-    invoices = query.with_entities(
-        Invoice.bill_number,
-        Invoice.created_at,
-        Invoice.customer_name,
-        Invoice.customer_phone,
-        Invoice.subtotal,
-        Invoice.discount_amount,
-        Invoice.tax_amount,
-        Invoice.grand_total,
-        Invoice.paid_amount,
-        Invoice.due_amount,
-        Invoice.payment_mode
-    ).order_by(desc(Invoice.created_at)).all()
+    invoices = query.all()
+
+    # Query Standalone Return Orders (Cash / UPI refunds that are not item-for-item exchange swaps)
+    ret_query = db.query(ReturnOrder).options(
+        joinedload(ReturnOrder.items),
+        joinedload(ReturnOrder.customer),
+        joinedload(ReturnOrder.invoice)
+    )
+    if start_dt and end_dt:
+        ret_query = ret_query.filter(ReturnOrder.created_at >= start_dt, ReturnOrder.created_at <= end_dt)
+
+    return_orders = [r for r in ret_query.all() if r.return_type != ReturnType.EXCHANGE]
+
+    # Combine Invoices and Return Orders, sorted chronologically descending
+    combined_records = []
+    for inv in invoices:
+        combined_records.append(("INVOICE", inv.created_at, inv))
+    for ret in return_orders:
+        combined_records.append(("RETURN", ret.created_at, ret))
+
+    combined_records.sort(key=lambda x: x[1] if x[1] else datetime.min, reverse=True)
 
     import openpyxl
-    wb = openpyxl.Workbook(write_only=True)
-    ws = wb.create_sheet(title='Sales Report')
-    ws.append([
-        "Bill Number", "Date & Time (IST)", "Customer Name", "Customer Phone",
-        "Subtotal (₹)", "Discount (₹)", "Tax (₹)", "Grand Total (₹)",
-        "Paid Amount (₹)", "Due Amount (₹)", "Payment Mode"
-    ])
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "Sales & Profitability"
 
+    headers = [
+        "Bill Number", "Bill Type", "Date & Time (IST)", "Customer Name", "Customer Phone",
+        "Payment Mode", "Subtotal (Rs.)", "Trade Discount (Rs.)", "Exchange Credit Applied (Rs.)",
+        "Taxable Value (Rs.)", "CGST (Rs.)", "SGST (Rs.)", "Total Tax GST (Rs.)", "Grand Total (Rs.)",
+        "Total Bill COGS (Rs.)", "Realized Gross Profit (Rs.)", "Gross Margin %",
+        "Paid Amount (Rs.)", "Due Amount (Rs.)", "Payment Status"
+    ]
+    ws.append(headers)
+
+    for rec_type, rec_dt, rec_obj in combined_records:
+        ist_dt = convert_utc_to_ist(rec_dt)
+        date_str = ist_dt.strftime("%d-%m-%Y %I:%M %p") if ist_dt else "-"
+
+        if rec_type == "INVOICE":
+            inv = rec_obj
+            bill_cogs = sum((itm.cost_price or 0.0) * (itm.quantity or 1) for itm in inv.items)
+
+            is_exchange = (inv.discount_type == "RETURN_EXCHANGE") or (inv.notes and "Exchange for Return" in inv.notes)
+            bill_type = "EXCHANGE" if is_exchange else "REGULAR"
+            trade_discount = 0.0 if is_exchange else float(inv.discount_amount or 0.0)
+            exchange_credit = float(inv.discount_amount or 0.0) if is_exchange else 0.0
+
+            taxable = max(0.0, float(inv.subtotal or 0.0) - trade_discount)
+            gross_profit = round(taxable - bill_cogs, 2)
+            margin = round((gross_profit / taxable * 100.0), 2) if taxable > 0 else 0.0
+            cgst = round((inv.cgst_amount or (inv.tax_amount / 2.0 if inv.tax_amount else 0.0)), 2)
+            sgst = round((inv.sgst_amount or (inv.tax_amount / 2.0 if inv.tax_amount else 0.0)), 2)
+            mode_str = inv.payment_mode.value if hasattr(inv.payment_mode, 'value') else str(inv.payment_mode or '')
+            status_str = inv.payment_status.value if hasattr(inv.payment_status, 'value') else str(inv.payment_status or '')
+
+            ws.append([
+                inv.bill_number,
+                bill_type,
+                date_str,
+                inv.customer_name or "Walk-in Customer",
+                inv.customer_phone or "-",
+                mode_str,
+                round(float(inv.subtotal or 0.0), 2),
+                round(trade_discount, 2),
+                round(exchange_credit, 2),
+                round(taxable, 2),
+                cgst,
+                sgst,
+                round(inv.tax_amount or 0.0, 2),
+                round(inv.grand_total or 0.0, 2),
+                round(bill_cogs, 2),
+                gross_profit,
+                f"{margin}%",
+                round(inv.paid_amount or 0.0, 2),
+                round(inv.due_amount or 0.0, 2),
+                status_str
+            ])
+        else:
+            # Standalone RETURN VOUCHER (RET...)
+            ret = rec_obj
+            ret_items = ret.items or []
+            ret_gross = float(ret.total_refund_amount or 0.0)
+            ret_tax = sum(float(itm.tax_amount or 0.0) for itm in ret_items)
+            ret_cgst = sum(float(itm.cgst_amount or (itm.tax_amount / 2.0 if itm.tax_amount else 0.0)) for itm in ret_items)
+            ret_sgst = sum(float(itm.sgst_amount or (itm.tax_amount / 2.0 if itm.tax_amount else 0.0)) for itm in ret_items)
+
+            if ret_tax <= 0.0:
+                for itm in ret_items:
+                    if itm.tax_percent:
+                        t = round((float(itm.refund_price or 0.0) * float(itm.tax_percent) / 100.0) * itm.quantity, 2)
+                        ret_tax += t
+                        ret_cgst += t / 2.0
+                        ret_sgst += t / 2.0
+
+            ret_subtotal = sum(float(itm.refund_price or 0.0) * itm.quantity for itm in ret_items)
+            if ret_subtotal <= 0.0:
+                ret_subtotal = max(0.0, ret_gross - ret_tax)
+
+            ret_taxable = max(0.0, ret_gross - ret_tax) if ret_tax > 0 else ret_subtotal
+
+            ret_cogs = 0.0
+            for itm in ret_items:
+                if itm.restocked:
+                    c_price = None
+                    if itm.product_id:
+                        p_obj = db.query(Product).filter(Product.id == itm.product_id).first()
+                        if p_obj:
+                            c_price = float(p_obj.average_landed_cost or (p_obj.purchase_price + (getattr(p_obj, "transportation_cost", 0.0) or 0.0)))
+                    if c_price is None and itm.barcode:
+                        p_obj = db.query(Product).filter(Product.barcode == itm.barcode).first()
+                        if p_obj:
+                            c_price = float(p_obj.average_landed_cost or (p_obj.purchase_price + (getattr(p_obj, "transportation_cost", 0.0) or 0.0)))
+                    if c_price is None:
+                        c_price = float(itm.refund_price or 0.0) * 0.70
+                    ret_cogs += c_price * itm.quantity
+
+            ret_profit = round(ret_taxable - ret_cogs, 2)
+            ret_margin = round((ret_profit / ret_taxable * 100.0), 2) if ret_taxable > 0 else 0.0
+
+            cust_name = (ret.customer.name if ret.customer and ret.customer.name else (ret.invoice.customer_name if ret.invoice and ret.invoice.customer_name else "Walk-in Customer"))
+            cust_phone = (ret.customer.phone if ret.customer and ret.customer.phone else (ret.invoice.customer_phone if ret.invoice and ret.invoice.customer_phone else "-"))
+            mode_val = ret.return_type.value if hasattr(ret.return_type, 'value') else str(ret.return_type or "")
+            mode_str = mode_val.replace("REFUND_", "")
+
+            # Output negative figures so Excel column SUMs accurately compute Net Turnover, Net Tax, and Net COGS
+            ws.append([
+                ret.return_number,
+                "RETURN VOUCHER",
+                date_str,
+                cust_name,
+                cust_phone,
+                mode_str,
+                -round(ret_subtotal, 2),
+                0.0,
+                0.0,
+                -round(ret_taxable, 2),
+                -round(ret_cgst, 2),
+                -round(ret_sgst, 2),
+                -round(ret_tax, 2),
+                -round(ret_gross, 2),
+                -round(ret_cogs, 2),
+                -round(ret_profit, 2),
+                f"{ret_margin}%",
+                -round(ret_gross, 2),
+                0.0,
+                "REFUNDED"
+            ])
+
+    output = io.BytesIO()
+    wb.save(output)
+    output.seek(0)
+
+    filename = f"DollyToys_SalesProfitRegister_{period}_{datetime.now().strftime('%Y%m%d_%H%M%S')}.xlsx"
+    return StreamingResponse(
+        output,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": f"attachment; filename={filename}"}
+    )
+
+@router.get("/export/pnl-excel")
+def export_pnl_excel(
+    period: str = Query("monthly", description="daily, weekly, monthly, yearly, all, custom"),
+    start_date: Optional[str] = None,
+    end_date: Optional[str] = None,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db)
+):
+    """
+    Executive Profit & Loss (P&L) Statement:
+    Revenue, Returns, Discounts, Landed COGS, Gross Profit, Operating Expenses & Net Earnings.
+    """
+    start_dt, end_dt = resolve_report_dates(period, start_date, end_date)
+
+    inv_q = db.query(Invoice).options(joinedload(Invoice.items)).filter(Invoice.is_cancelled == False, Invoice.is_held == False)
+    if start_dt and end_dt:
+        inv_q = inv_q.filter(Invoice.created_at >= start_dt, Invoice.created_at <= end_dt)
+    invoices = inv_q.all()
+
+    gross_sales = sum(i.grand_total for i in invoices)
+    total_discounts = sum(i.discount_amount for i in invoices)
+    total_tax = sum(i.tax_amount for i in invoices)
+    bill_count = len(invoices)
+
+    ret_q = db.query(ReturnOrder).options(joinedload(ReturnOrder.items))
+    if start_dt and end_dt:
+        ret_q = ret_q.filter(ReturnOrder.created_at >= start_dt, ReturnOrder.created_at <= end_dt)
+    refunds = ret_q.all()
+
+    total_returns = sum(r.total_refund_amount for r in refunds)
+    cash_refunds = sum(r.total_refund_amount for r in refunds if r.return_type in [ReturnType.REFUND_CASH, ReturnType.REFUND_UPI])
+    exchange_refunds = sum(r.total_refund_amount for r in refunds if r.return_type == ReturnType.EXCHANGE)
+    till_refunds = cash_refunds
+
+    total_cogs = 0.0
     for inv in invoices:
-        ist_dt = convert_utc_to_ist(inv[1])
+        for itm in inv.items:
+            total_cogs += (itm.cost_price or 0.0) * itm.quantity
+
+    returned_cogs = 0.0
+    for r in refunds:
+        for itm in r.items:
+            if itm.restocked and itm.product_id:
+                p_obj = db.query(Product).filter(Product.id == itm.product_id).first()
+                if p_obj:
+                    cost = float(p_obj.purchase_price or 0.0) + float(getattr(p_obj, "transportation_cost", 0.0) or 0.0)
+                    returned_cogs += cost * itm.quantity
+
+    returned_tax = 0.0
+    for r in refunds:
+        for itm in r.items:
+            t_amt = float(itm.tax_amount or 0.0)
+            if t_amt <= 0.0 and itm.tax_percent:
+                t_amt = round((float(itm.refund_price or 0.0) * float(itm.tax_percent) / 100.0) * itm.quantity, 2)
+            returned_tax += t_amt
+
+    gross_tax = total_tax
+    net_tax = max(0.0, gross_tax - returned_tax)
+
+    net_cogs = max(0.0, total_cogs - returned_cogs)
+    net_sales_revenue = max(0.0, gross_sales - till_refunds - net_tax)
+    gross_profit = round(net_sales_revenue - net_cogs, 2)
+    gross_margin_pct = round((gross_profit / net_sales_revenue * 100.0), 2) if net_sales_revenue > 0 else 0.0
+
+    exp_q = db.query(Expense)
+    if start_dt and end_dt:
+        exp_q = exp_q.filter(Expense.expense_date >= start_dt, Expense.expense_date <= end_dt)
+    expenses = exp_q.all()
+
+    expense_breakdown = {}
+    for e in expenses:
+        cat_key = e.category.value if hasattr(e.category, 'value') else str(e.category or 'MISCELLANEOUS')
+        expense_breakdown[cat_key] = expense_breakdown.get(cat_key, 0.0) + float(e.amount or 0.0)
+
+    total_operating_expenses = sum(expense_breakdown.values())
+    net_operating_profit = round(gross_profit - total_operating_expenses, 2)
+    net_margin_pct = round((net_operating_profit / net_sales_revenue * 100.0), 2) if net_sales_revenue > 0 else 0.0
+
+    import openpyxl
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "Profit & Loss Statement"
+
+    ws.append(["DOLLY TOYS & KIDS WEAR - EXECUTIVE PROFIT & LOSS STATEMENT"])
+    date_label = f"{start_dt.strftime('%d-%m-%Y')} to {end_dt.strftime('%d-%m-%Y')}" if (start_dt and end_dt) else "All-Time Lifecycle"
+    ws.append(["Report Period:", date_label])
+    ws.append(["Generated At:", datetime.now().strftime("%d-%m-%Y %I:%M %p")])
+    ws.append([])
+
+    ws.append(["PARTICULARS", "AMOUNT (Rs.)"])
+    ws.append(["1. OPERATING REVENUE"])
+    ws.append(["   Gross Sales Amount (Customer Billed)", round(gross_sales, 2)])
+    ws.append(["   Less: Cash & Store Credit Customer Refunds", round(till_refunds, 2)])
+    if exchange_refunds > 0:
+        ws.append(["   -> Note: Item Exchanges (Swaps Settled via Replacement Bills)", round(exchange_refunds, 2)])
+    ws.append(["   GST Tax Accounting Breakdown:"])
+    ws.append(["      - Gross GST Collected on Sales", round(gross_tax, 2)])
+    ws.append(["      - Less: GST Refunded / Reversed on Returns", round(returned_tax, 2)])
+    ws.append(["      = Net GST Liability (Payable to Govt)", round(net_tax, 2)])
+    ws.append(["   Less: Net GST Liability (Govt Tax Reserve)", round(net_tax, 2)])
+    ws.append(["   = Net Store Sales Revenue (Tax-Free)", round(net_sales_revenue, 2)])
+    ws.append([])
+
+    ws.append(["2. COST OF GOODS SOLD (COGS)"])
+    ws.append(["   Total Landed Cost of Products Sold", round(net_cogs, 2)])
+    ws.append(["   = REALIZED GROSS PROFIT", gross_profit])
+    ws.append(["   Gross Profit Margin %", f"{gross_margin_pct}%"])
+    ws.append([])
+
+    ws.append(["3. OPERATING EXPENDITURES"])
+    for cat_name, amt in expense_breakdown.items():
+        ws.append([f"   {cat_name.replace('_', ' ').title()}", round(amt, 2)])
+    ws.append(["   = Total Store Operating Expenses", round(total_operating_expenses, 2)])
+    ws.append([])
+
+    ws.append(["4. NET STORE EARNINGS (TAKE-HOME)"])
+    ws.append(["   = NET OPERATING PROFIT", net_operating_profit])
+    ws.append(["   Net Profit Margin %", f"{net_margin_pct}%"])
+    ws.append(["   Total Invoices Billed", bill_count])
+
+    output = io.BytesIO()
+    wb.save(output)
+    output.seek(0)
+
+    filename = f"DollyToys_PNL_Statement_{period}_{datetime.now().strftime('%Y%m%d_%H%M%S')}.xlsx"
+    return StreamingResponse(
+        output,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": f"attachment; filename={filename}"}
+    )
+
+@router.get("/export/inventory-ageing-excel")
+def export_inventory_ageing_excel(
+    category_id: Optional[int] = Query(None),
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db)
+):
+    """
+    Inventory Ageing & Dead Stock Performance:
+    Stock age buckets (0-30, 31-60, 61-90, 91-180, >180 Days Dead Stock).
+    """
+    query = db.query(Product).options(joinedload(Product.category), joinedload(Product.subcategory)).filter(
+        Product.is_active == True,
+        Product.stock_quantity > 0
+    )
+    real_cat_id = None if (category_id is None or hasattr(category_id, 'default')) else category_id
+    if real_cat_id:
+        query = query.filter(Product.category_id == real_cat_id)
+
+    products = query.order_by(Product.category_id, desc(Product.stock_quantity)).all()
+    now = datetime.utcnow()
+
+    import openpyxl
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "Inventory Ageing"
+
+    headers = [
+        "Barcode", "SKU", "Product Name", "Category", "Subcategory",
+        "Size", "Color", "In-Stock Qty (pcs)", "Landed Cost (₹)", "Selling Price (₹)",
+        "Trapped Capital (₹)", "Potential Retail Value (₹)", "Days in Stock",
+        "Ageing Bracket", "Velocity / Action Status"
+    ]
+    ws.append(headers)
+
+    for p in products:
+        ref_date = p.last_sold_at or p.created_at or now
+        days_held = max(0, (now - ref_date).days)
+        cost = float(p.average_landed_cost or (p.purchase_price + (p.transportation_cost or 0.0)))
+        s_price = float(p.selling_price or 0.0)
+        trapped = round(p.stock_quantity * cost, 2)
+        retail_val = round(p.stock_quantity * s_price, 2)
+
+        if days_held <= 30:
+            bracket = "0-30 Days"
+            status = "Fresh Stock (Fast)"
+        elif days_held <= 60:
+            bracket = "31-60 Days"
+            status = "Active Movement"
+        elif days_held <= 90:
+            bracket = "61-90 Days"
+            status = "Normal Movement"
+        elif days_held <= 180:
+            bracket = "91-180 Days"
+            status = "Slow Moving Alert"
+        else:
+            bracket = ">180 Days"
+            status = "⚠️ DEAD STOCK (Trapped Capital)"
+
         ws.append([
-            inv[0],
-            ist_dt.strftime("%d-%m-%Y %I:%M %p") if ist_dt else "-",
-            inv[2] or "Walk-in Customer",
-            inv[3] or "-",
-            float(inv[4] or 0),
-            float(inv[5] or 0),
-            float(inv[6] or 0),
-            float(inv[7] or 0),
-            float(inv[8] or 0),
-            float(inv[9] or 0),
-            str(inv[10].value if hasattr(inv[10], 'value') else inv[10] or "")
+            p.barcode,
+            p.sku or "",
+            p.name,
+            p.category.name if p.category else "Unassigned",
+            p.subcategory.name if p.subcategory else "General",
+            p.size or "No Size",
+            p.color or "Standard",
+            p.stock_quantity,
+            round(cost, 2),
+            round(s_price, 2),
+            trapped,
+            retail_val,
+            days_held,
+            bracket,
+            status
         ])
 
     output = io.BytesIO()
     wb.save(output)
     output.seek(0)
 
-    filename = f"DollyToys_SalesReport_{period}_{datetime.now().strftime('%Y%m%d_%H%M%S')}.xlsx"
+    filename = f"DollyToys_InventoryAgeing_DeadStock_{datetime.now().strftime('%Y%m%d_%H%M%S')}.xlsx"
+    return StreamingResponse(
+        output,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": f"attachment; filename={filename}"}
+    )
+
+@router.get("/export/expenses-excel")
+def export_expenses_excel(
+    period: str = Query("all"),
+    start_date: Optional[str] = None,
+    end_date: Optional[str] = None,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db)
+):
+    """
+    Itemized Store Expense Register:
+    Rent, Electricity, Tea, Transport, Salary, Packaging, Maintenance, etc.
+    """
+    start_dt, end_dt = resolve_report_dates(period, start_date, end_date)
+    query = db.query(Expense).options(joinedload(Expense.logged_by_user))
+    if start_dt and end_dt:
+        query = query.filter(Expense.expense_date >= start_dt, Expense.expense_date <= end_dt)
+
+    expenses = query.order_by(desc(Expense.expense_date)).all()
+
+    import openpyxl
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "Expense Register"
+
+    headers = [
+        "Expense ID", "Date (IST)", "Category", "Title / Description",
+        "Paid To", "Payment Mode", "Amount (₹)", "Staff Logged", "Notes"
+    ]
+    ws.append(headers)
+
+    for exp in expenses:
+        ist_dt = convert_utc_to_ist(exp.expense_date)
+        date_str = ist_dt.strftime("%d-%m-%Y %I:%M %p") if ist_dt else "-"
+        cat_str = exp.category.value if hasattr(exp.category, 'value') else str(exp.category or '')
+        staff_str = exp.logged_by_user.username if exp.logged_by_user else "-"
+
+        ws.append([
+            f"EXP-{exp.id:04d}",
+            date_str,
+            cat_str.replace('_', ' ').title(),
+            exp.title,
+            exp.paid_to or "-",
+            exp.payment_mode or "CASH",
+            round(exp.amount or 0.0, 2),
+            staff_str,
+            exp.notes or ""
+        ])
+
+    output = io.BytesIO()
+    wb.save(output)
+    output.seek(0)
+
+    filename = f"DollyToys_ExpenseRegister_{period}_{datetime.now().strftime('%Y%m%d_%H%M%S')}.xlsx"
+    return StreamingResponse(
+        output,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": f"attachment; filename={filename}"}
+    )
+
+@router.get("/export/customer-khata-excel")
+def export_customer_khata_excel(
+    dues_only: bool = Query(False, description="Filter only customers with outstanding due balance"),
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db)
+):
+    """
+    Customer Khata Ledger & Dues Sheet:
+    Outstanding balance, mobile numbers, and follow-up status.
+    """
+    query = db.query(Customer).filter(Customer.is_active == True)
+    is_dues_only = False if hasattr(dues_only, 'default') else bool(dues_only)
+    if is_dues_only:
+        query = query.filter(Customer.credit_balance > 0)
+
+    customers = query.order_by(desc(Customer.credit_balance), desc(Customer.total_spend)).all()
+
+    import openpyxl
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "Customer Khata Dues"
+
+    headers = [
+        "Customer ID", "Customer Name", "Mobile Number", "City",
+        "Total Lifetime Spend (₹)", "Visits Count", "Outstanding Due Balance (₹)",
+        "Last Visit Date (IST)", "Account Status"
+    ]
+    ws.append(headers)
+
+    for c in customers:
+        ist_dt = convert_utc_to_ist(c.last_visit_at) if c.last_visit_at else None
+        date_str = ist_dt.strftime("%d-%m-%Y") if ist_dt else "-"
+        status = "⚠️ Active Due Balance" if (c.credit_balance or 0) > 0 else "✅ Cleared / Normal"
+
+        ws.append([
+            f"CUST-{c.id:04d}",
+            c.name,
+            c.phone or "-",
+            c.city or "Dhule",
+            round(c.total_spend or 0.0, 2),
+            c.visit_count or 0,
+            round(c.credit_balance or 0.0, 2),
+            date_str,
+            status
+        ])
+
+    output = io.BytesIO()
+    wb.save(output)
+    output.seek(0)
+
+    filename = f"DollyToys_CustomerKhataDues_{datetime.now().strftime('%Y%m%d_%H%M%S')}.xlsx"
+    return StreamingResponse(
+        output,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": f"attachment; filename={filename}"}
+    )
+
+@router.get("/export/seasonal-performance-excel")
+def export_seasonal_performance_excel(
+    season: Optional[str] = Query(None),
+    year: Optional[int] = Query(None),
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db)
+):
+    """
+    Seasonal, Festival & Peak Demand Excel Export:
+    Lifecycle metrics, size clearance rates, batch investment, and peak sales months.
+    """
+    from app.api.bi_router import get_seasonal_demand_intelligence
+    data = get_seasonal_demand_intelligence(season=season, year=year, db=db, current_user=current_user)
+
+    import openpyxl
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "Seasonal Performance"
+
+    ws.append(["DOLLY TOYS & KIDS WEAR - SEASONAL DEMAND & FESTIVAL CYCLE REPORT"])
+    ws.append(["Season Filter:", season or "All Seasons & Festivals"])
+    ws.append(["Year Horizon:", str(year) if year else "All-Time Lifecycle"])
+    ws.append([])
+
+    headers = [
+        "Festival / Season", "Product Model Name", "Category", "Subcategory",
+        "Sizes Range", "Batch Size Ordered (pcs)", "Units Sold (pcs)", "Remaining Stock (pcs)",
+        "Sell-Through Rate %", "Total Investment (₹)", "Total Revenue (₹)",
+        "Realized Profit (₹)", "Gross Margin %", "Peak Selling Month"
+    ]
+    ws.append(headers)
+
+    for p in data.get("products", []):
+        sizes_str = ", ".join(str(v.get("size")) for v in p.get("variants", []))
+        ws.append([
+            p.get("season", "All-Season"),
+            p.get("product_name", ""),
+            p.get("category_name", ""),
+            p.get("subcategory_name", ""),
+            sizes_str,
+            p.get("total_ordered", 0),
+            p.get("total_sold", 0),
+            p.get("remaining_stock", 0),
+            f"{p.get('sell_through_pct', 0)}%",
+            p.get("total_investment", 0),
+            p.get("total_revenue", 0),
+            p.get("realized_profit", 0),
+            f"{p.get('profit_margin_pct', 0)}%",
+            p.get("peak_month", "")
+        ])
+
+    output = io.BytesIO()
+    wb.save(output)
+    output.seek(0)
+
+    filename = f"DollyToys_SeasonalPerformance_{datetime.now().strftime('%Y%m%d_%H%M%S')}.xlsx"
     return StreamingResponse(
         output,
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
@@ -1198,8 +1754,9 @@ def export_inventory_excel(
     db: Session = Depends(get_db)
 ):
     query = db.query(Product).options(joinedload(Product.category)).filter(Product.is_active == True)
-    if category_id:
-        query = query.filter(Product.category_id == category_id)
+    real_cat_id = None if (category_id is None or hasattr(category_id, 'default')) else category_id
+    if real_cat_id:
+        query = query.filter(Product.category_id == real_cat_id)
 
     products = query.order_by(desc(Product.id)).all()
 
@@ -1238,3 +1795,4 @@ def export_inventory_excel(
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         headers={"Content-Disposition": f"attachment; filename={filename}"}
     )
+

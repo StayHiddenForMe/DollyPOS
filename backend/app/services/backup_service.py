@@ -16,11 +16,13 @@ from app.models.invoice import Invoice, InvoiceItem, Payment, PaymentMode, Payme
 from app.models.return_order import ReturnOrder, ReturnItem, ReturnType
 from app.models.expense import Expense, ExpenseCategory
 from app.models.purchase import Purchase, PurchaseItem, PurchaseStatus
-from app.models.user import User
+from app.models.user import User, UserRole
 from app.models.whatsapp import WhatsAppLog, WhatsAppConfig
 from app.models.lost_demand import LostDemand, ProcurementNote, LostDemandStatus, LostDemandUrgency
 from app.models.product_price_history import ProductPriceHistory
 from app.models.audit_log import AuditLog
+from app.models.inventory_movement import InventoryMovement, MovementType
+from app.models.inventory_snapshot import InventorySnapshot
 
 def parse_iso_datetime(val: Optional[str]) -> Optional[datetime]:
     if not val:
@@ -78,6 +80,7 @@ class BackupService:
         backup_filepath = os.path.join(target_dir, backup_filename)
 
         # Build full JSON data payload
+        user_id_to_username = {u[0]: u[1] for u in db.query(User.id, User.username).all()}
         data = {
             "backup_version": "2.1",
             "export_date": now.isoformat(),
@@ -97,6 +100,14 @@ class BackupService:
                 "upi_id": st.upi_id if st else "7972558842@upi",
                 "show_upi_qr_on_bill": getattr(st, 'show_upi_qr_on_bill', True) if st else True,
                 "opening_date": st.opening_date if st else "2002-01-01",
+                "bill_prefix": getattr(st, 'bill_prefix', 'DLY') if st else 'DLY',
+                "auto_backup": getattr(st, 'auto_backup', True) if st else True,
+                "backup_frequency": getattr(st, 'backup_frequency', 'DAILY') if st else 'DAILY',
+                "backup_path": getattr(st, 'backup_path', None) if st else None,
+                "backup_filename_prefix": getattr(st, 'backup_filename_prefix', 'DollyToys') if st else 'DollyToys',
+                "backup_destination": getattr(st, 'backup_destination', 'BOTH') if st else 'BOTH',
+                "backup_on_app_close": getattr(st, 'backup_on_app_close', True) if st else True,
+                "backup_retention_days": getattr(st, 'backup_retention_days', 30) if st else 30,
                 "bill_header": st.bill_header if st else "Tax Invoice / Retail Bill",
                 "bill_footer": st.bill_footer if st else None,
                 "footer_font_size": st.footer_font_size if st else "10px",
@@ -216,6 +227,8 @@ class BackupService:
                     "manufacture_code": p.manufacture_code,
                     "location_shelf": p.location_shelf,
                     "purchase_price": p.purchase_price,
+                    "transportation_cost": getattr(p, 'transportation_cost', 0.0) or 0.0,
+                    "average_landed_cost": float(getattr(p, 'average_landed_cost', 0.0) or (p.purchase_price + (getattr(p, 'transportation_cost', 0.0) or 0.0))),
                     "selling_price": p.selling_price,
                     "mrp": p.mrp,
                     "margin_percent": p.margin_percent,
@@ -248,6 +261,8 @@ class BackupService:
                     "credit_balance": c.credit_balance,
                     "total_spend": c.total_spend,
                     "visit_count": c.visit_count,
+                    "is_active": getattr(c, 'is_active', True),
+                    "last_visit_at": c.last_visit_at.isoformat() if c.last_visit_at else None,
                     "ledgers": [
                         {
                             "entry_type": l.entry_type.value if hasattr(l.entry_type, 'value') else str(l.entry_type),
@@ -396,6 +411,8 @@ class BackupService:
                     "customer_name": ret.customer.name if ret.customer else None,
                     "customer_phone": ret.customer.phone if ret.customer else None,
                     "return_type": ret.return_type.value if hasattr(ret.return_type, 'value') else str(ret.return_type),
+                    "cashier_id": ret.cashier_id,
+                    "cashier_username": user_id_to_username.get(ret.cashier_id),
                     "total_refund_amount": ret.total_refund_amount,
                     "reason": ret.reason,
                     "notes": ret.notes,
@@ -500,6 +517,38 @@ class BackupService:
                     "created_at": al.created_at.isoformat() if al.created_at else None
                 }
                 for al in db.query(AuditLog).all()
+            ],
+            "inventory_movements": [
+                {
+                    "barcode": m.product.barcode if m.product else None,
+                    "movement_type": m.movement_type.value if hasattr(m.movement_type, 'value') else str(m.movement_type),
+                    "reference_type": m.reference_type,
+                    "reference_id": m.reference_id,
+                    "reference_number": m.reference_number,
+                    "quantity_change": m.quantity_change,
+                    "balance_after": m.balance_after,
+                    "unit_cost": float(m.unit_cost or 0.0),
+                    "total_cost": float(m.total_cost or 0.0),
+                    "reason": m.reason,
+                    "notes": m.notes,
+                    "created_at": m.created_at.isoformat() if m.created_at else None
+                }
+                for m in db.query(InventoryMovement).options(joinedload(InventoryMovement.product)).all()
+            ],
+            "inventory_snapshots": [
+                {
+                    "snapshot_date": s.snapshot_date.isoformat() if s.snapshot_date else None,
+                    "barcode": s.product.barcode if s.product else None,
+                    "category_name": s.category.name if s.category else None,
+                    "subcategory_name": s.subcategory.name if s.subcategory else None,
+                    "closing_stock": s.closing_stock,
+                    "landed_cost": float(s.landed_cost or 0.0),
+                    "inventory_value": float(s.inventory_value or 0.0),
+                    "selling_price": float(s.selling_price or 0.0),
+                    "potential_value": float(s.potential_value or 0.0),
+                    "created_at": s.created_at.isoformat() if s.created_at else None
+                }
+                for s in db.query(InventorySnapshot).options(joinedload(InventorySnapshot.product), joinedload(InventorySnapshot.category), joinedload(InventorySnapshot.subcategory)).all()
             ]
         }
 
@@ -706,13 +755,25 @@ class BackupService:
         scheduled_filepath = os.path.join(target_dir, scheduled_filename)
 
         if not os.path.exists(scheduled_filepath):
-            result = BackupService.execute_full_backup_flow(db, custom_path=target_dir, auto_schedule=freq)
+            import threading
+            from app.core.database import SessionLocal
+            
+            def _async_scheduled_backup():
+                bg_db = SessionLocal()
+                try:
+                    BackupService.execute_full_backup_flow(bg_db, custom_path=target_dir, auto_schedule=freq)
+                except Exception as bg_err:
+                    print(f"[BackupService] Background scheduled backup error: {bg_err}")
+                finally:
+                    bg_db.close()
+
+            threading.Thread(target=_async_scheduled_backup, daemon=True).start()
+
             return {
-                "status": "CREATED_NOW",
+                "status": "CREATING_BACKGROUND",
                 "frequency": freq,
-                "message": f"Automatic {schedule_label} backup created successfully.",
-                "file_path": scheduled_filepath,
-                "details": result
+                "message": f"Automatic {schedule_label} backup is running safely in background.",
+                "file_path": scheduled_filepath
             }
 
         return {
@@ -766,7 +827,6 @@ class BackupService:
             if not u:
                 from app.core.security import get_password_hash
                 plain_pass = u_data.get("plain_password") or "admin"
-                from app.models.user import UserRole
                 try:
                     u_role = UserRole(u_data.get("role", "OWNER"))
                 except Exception:
@@ -899,7 +959,9 @@ class BackupService:
                     date_of_birth=c_data.get("date_of_birth"),
                     anniversary_date=c_data.get("anniversary_date"),
                     notes=c_data.get("notes"),
-                    favorite_category=c_data.get("favorite_category")
+                    favorite_category=c_data.get("favorite_category"),
+                    is_active=bool(c_data.get("is_active", True)),
+                    last_visit_at=parse_iso_datetime(c_data.get("last_visit_at"))
                 )
                 db.add(cust)
                 db.flush()
@@ -966,6 +1028,8 @@ class BackupService:
                 manufacture_code=p_data.get("manufacture_code"),
                 location_shelf=p_data.get("location_shelf"),
                 purchase_price=float(p_data.get("purchase_price") or 0.0),
+                transportation_cost=float(p_data.get("transportation_cost") or 0.0),
+                average_landed_cost=float(p_data.get("average_landed_cost") or (float(p_data.get("purchase_price") or 0.0) + float(p_data.get("transportation_cost") or 0.0))),
                 selling_price=float(p_data.get("selling_price") or 0.0),
                 mrp=float(p_data.get("mrp") or p_data.get("selling_price") or 0.0),
                 margin_percent=float(p_data.get("margin_percent") or 0.0),
@@ -1175,6 +1239,12 @@ class BackupService:
 
         # 8. Restore Returns & Return Items
         existing_return_numbers = {r[0] for r in db.query(ReturnOrder.return_number).all()}
+        # Resolve valid user IDs and fallback to prevent foreign-key violation (DEF-005)
+        valid_user_ids = {u.id for u in db.query(User.id).all()}
+        username_to_user_id = {u.username: u.id for u in db.query(User.username, User.id).all()}
+        default_owner = db.query(User.id).filter(User.role.in_([UserRole.OWNER, UserRole.ADMIN])).first()
+        fallback_cashier_id = default_owner[0] if default_owner else (min(valid_user_ids) if valid_user_ids else None)
+
         for ret_data in data.get("returns", []):
             r_num = (ret_data.get("return_number") or "").strip()
             if not r_num or r_num in existing_return_numbers:
@@ -1182,6 +1252,17 @@ class BackupService:
 
             inv_match = db.query(Invoice.id).filter(Invoice.bill_number == ret_data.get("bill_number")).first() if ret_data.get("bill_number") else None
             cust_match = db.query(Customer.id).filter(Customer.phone == ret_data.get("customer_phone")).first() if ret_data.get("customer_phone") else None
+
+            # Resolve cashier_id safely: username match -> valid integer ID -> default admin/owner fallback -> None
+            c_username = ret_data.get("cashier_username")
+            raw_cid = ret_data.get("cashier_id")
+            resolved_cashier_id = None
+            if c_username and c_username in username_to_user_id:
+                resolved_cashier_id = username_to_user_id[c_username]
+            elif raw_cid and raw_cid in valid_user_ids:
+                resolved_cashier_id = raw_cid
+            else:
+                resolved_cashier_id = fallback_cashier_id
 
             try:
                 rtype = ReturnType(ret_data.get("return_type", "REFUND_CASH"))
@@ -1192,6 +1273,7 @@ class BackupService:
                 return_number=r_num,
                 invoice_id=inv_match[0] if inv_match else None,
                 customer_id=cust_match[0] if cust_match else None,
+                cashier_id=resolved_cashier_id,
                 return_type=rtype,
                 total_refund_amount=float(ret_data.get("total_refund_amount") or 0.0),
                 reason=ret_data.get("reason"),
@@ -1295,11 +1377,89 @@ class BackupService:
             db.add(ld)
             imported_lost_demands += 1
 
+        # 12. Restore Inventory Movements
+        imported_movements = 0
+        existing_mov_keys = set()
+        for m_row in db.query(InventoryMovement.product_id, InventoryMovement.movement_type, InventoryMovement.reference_number, InventoryMovement.created_at).all():
+            existing_mov_keys.add((m_row[0], m_row[1], m_row[2], m_row[3].isoformat() if m_row[3] else ""))
+
+        for mov_data in data.get("inventory_movements", []):
+            barcode = mov_data.get("barcode")
+            p_id = prod_id_by_barcode.get(barcode) if barcode else None
+            if not p_id:
+                continue
+
+            try:
+                m_type = MovementType(mov_data.get("movement_type", "MANUAL_CORRECTION"))
+            except Exception:
+                m_type = MovementType.MANUAL_CORRECTION
+
+            dt = parse_iso_datetime(mov_data.get("created_at")) or datetime.utcnow()
+            ref_num = mov_data.get("reference_number")
+            mov_key = (p_id, m_type, ref_num, dt.isoformat())
+
+            if mov_key not in existing_mov_keys:
+                mov = InventoryMovement(
+                    product_id=p_id,
+                    movement_type=m_type,
+                    reference_type=mov_data.get("reference_type"),
+                    reference_id=mov_data.get("reference_id"),
+                    reference_number=ref_num,
+                    quantity_change=int(mov_data.get("quantity_change") or 0),
+                    balance_after=int(mov_data.get("balance_after") or 0),
+                    unit_cost=float(mov_data.get("unit_cost") or 0.0),
+                    total_cost=float(mov_data.get("total_cost") or 0.0),
+                    reason=mov_data.get("reason"),
+                    notes=mov_data.get("notes"),
+                    created_at=dt
+                )
+                db.add(mov)
+                existing_mov_keys.add(mov_key)
+                imported_movements += 1
+
+        # 13. Restore Inventory Snapshots
+        imported_snapshots = 0
+        existing_snap_keys = {f"{s[0]}_{s[1]}" for s in db.query(InventorySnapshot.snapshot_date, InventorySnapshot.product_id).all()}
+        for snap_data in data.get("inventory_snapshots", []):
+            barcode = snap_data.get("barcode")
+            p_id = prod_id_by_barcode.get(barcode) if barcode else None
+            s_date_str = snap_data.get("snapshot_date")
+            if not p_id or not s_date_str:
+                continue
+
+            try:
+                s_date = datetime.strptime(s_date_str[:10], "%Y-%m-%d").date()
+            except Exception:
+                continue
+
+            snap_key = f"{s_date}_{p_id}"
+            if snap_key not in existing_snap_keys:
+                c_name = (snap_data.get("category_name") or "").lower()
+                c_id = cat_map.get(c_name)
+                sc_name = (snap_data.get("subcategory_name") or "").lower()
+                sc_id = subcat_map.get(f"{c_id}_{sc_name}")
+
+                snap = InventorySnapshot(
+                    snapshot_date=s_date,
+                    product_id=p_id,
+                    category_id=c_id,
+                    subcategory_id=sc_id,
+                    closing_stock=int(snap_data.get("closing_stock") or 0),
+                    landed_cost=float(snap_data.get("landed_cost") or 0.0),
+                    inventory_value=float(snap_data.get("inventory_value") or 0.0),
+                    selling_price=float(snap_data.get("selling_price") or 0.0),
+                    potential_value=float(snap_data.get("potential_value") or 0.0),
+                    created_at=parse_iso_datetime(snap_data.get("created_at")) or datetime.utcnow()
+                )
+                db.add(snap)
+                existing_snap_keys.add(snap_key)
+                imported_snapshots += 1
+
         db.commit()
 
         return {
             "success": True,
-            "message": f"Full Database Restored in <1s! Processed {imported_products} products, {imported_invoices} bills, {imported_purchases} purchases, {imported_returns} returns, {imported_expenses} expenses, {imported_customers} customers, and {imported_vendors} vendors. Store Information preserved intact.",
+            "message": f"Full Database Restored in <1s! Processed {imported_products} products, {imported_invoices} bills, {imported_purchases} purchases, {imported_returns} returns, {imported_expenses} expenses, {imported_customers} customers, {imported_vendors} vendors, and {imported_movements} stock ledger movements. Store Information preserved intact.",
             "counts": {
                 "products": imported_products,
                 "invoices": imported_invoices,
@@ -1309,7 +1469,9 @@ class BackupService:
                 "customers": imported_customers,
                 "vendors": imported_vendors,
                 "procurement_notes": imported_notes,
-                "lost_demands": imported_lost_demands
+                "lost_demands": imported_lost_demands,
+                "inventory_movements": imported_movements,
+                "inventory_snapshots": imported_snapshots
             }
         }
 

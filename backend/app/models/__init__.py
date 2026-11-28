@@ -15,6 +15,7 @@ from app.models.whatsapp import WhatsAppLog, WhatsAppStatus, WhatsAppMessageType
 from app.models.lost_demand import LostDemand, LostDemandStatus, LostDemandUrgency, ProcurementNote
 from app.models.inventory_movement import InventoryMovement, MovementType
 from app.models.inventory_snapshot import InventorySnapshot
+from app.models.financial_year import FinancialYear, FixedAsset, CapitalTransaction, CapitalTransactionType
 
 __all__ = [
     "Base",
@@ -34,5 +35,9 @@ __all__ = [
     "LostDemand", "LostDemandStatus", "LostDemandUrgency",
     "ProcurementNote",
     "InventoryMovement", "MovementType",
-    "InventorySnapshot"
+    "InventorySnapshot",
+    "FinancialYear",
+    "FixedAsset",
+    "CapitalTransaction",
+    "CapitalTransactionType"
 ]
