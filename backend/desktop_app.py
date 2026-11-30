@@ -7,10 +7,7 @@ import threading
 import webbrowser
 import subprocess
 import tempfile
-import uvicorn
-from fastapi.staticfiles import StaticFiles
-from fastapi.responses import FileResponse
-
+import ctypes
 import multiprocessing
 import traceback
 
@@ -39,6 +36,65 @@ if sys.stdin is None:
         pass
 
 log_boot(f"=== DollyPOS Starting (frozen={getattr(sys, 'frozen', False)}) ===")
+
+def find_browser_exe():
+    candidates = [
+        os.path.expandvars(r"%ProgramFiles%\Google\Chrome\Application\chrome.exe"),
+        os.path.expandvars(r"%ProgramFiles(x86)%\Google\Chrome\Application\chrome.exe"),
+        os.path.expandvars(r"%LocalAppData%\Google\Chrome\Application\chrome.exe"),
+        os.path.expandvars(r"%ProgramFiles(x86)%\Microsoft\Edge\Application\msedge.exe"),
+        os.path.expandvars(r"%ProgramFiles%\Microsoft\Edge\Application\msedge.exe"),
+    ]
+    for p in candidates:
+        if os.path.exists(p):
+            return p
+    return None
+
+_SINGLE_INSTANCE_MUTEX = None
+
+def acquire_single_instance_lock():
+    """
+    Ensures only ONE instance of DollyPOS backend runs at any time.
+    Uses a Windows Named Mutex. If another instance is already starting or running,
+    focuses the browser window and immediately exits this duplicate process.
+    """
+    global _SINGLE_INSTANCE_MUTEX
+    ERROR_ALREADY_EXISTS = 183
+    try:
+        kernel32 = ctypes.windll.kernel32
+        mutex = kernel32.CreateMutexW(None, False, "Local\\DollyPOS_SingleInstance_AppMutex")
+        last_error = kernel32.GetLastError()
+        if last_error == ERROR_ALREADY_EXISTS:
+            log_boot("Duplicate launch detected (Mutex held by active instance). Opening/focusing UI window...")
+            browser_exe = find_browser_exe()
+            if browser_exe:
+                profile_dir = os.path.join(tempfile.gettempdir(), "DollyPOS_BrowserProfile")
+                subprocess.Popen([
+                    browser_exe,
+                    f"--user-data-dir={profile_dir}",
+                    "--no-first-run",
+                    "--no-default-browser-check",
+                    "--disable-http-cache",
+                    "--start-maximized",
+                    "--app=http://127.0.0.1:8000"
+                ])
+            else:
+                webbrowser.open("http://127.0.0.1:8000")
+            log_boot("Duplicate instance exiting immediately to prevent port collision.")
+            sys.exit(0)
+        _SINGLE_INSTANCE_MUTEX = mutex
+        log_boot("Single instance mutex acquired successfully.")
+    except SystemExit:
+        raise
+    except Exception as e:
+        log_boot(f"Mutex check notice: {e}")
+
+# Enforce single instance immediately before heavy module imports
+acquire_single_instance_lock()
+
+import uvicorn
+from fastapi.staticfiles import StaticFiles
+from fastapi.responses import FileResponse
 
 try:
     log_boot("Resolving BASE_DIR and paths...")
@@ -103,19 +159,6 @@ def desktop_heartbeat():
     FIRST_HEARTBEAT_RECEIVED = True
     return {"status": "alive"}
 
-def find_browser_exe():
-    candidates = [
-        os.path.expandvars(r"%ProgramFiles%\Google\Chrome\Application\chrome.exe"),
-        os.path.expandvars(r"%ProgramFiles(x86)%\Google\Chrome\Application\chrome.exe"),
-        os.path.expandvars(r"%LocalAppData%\Google\Chrome\Application\chrome.exe"),
-        os.path.expandvars(r"%ProgramFiles(x86)%\Microsoft\Edge\Application\msedge.exe"),
-        os.path.expandvars(r"%ProgramFiles%\Microsoft\Edge\Application\msedge.exe"),
-    ]
-    for p in candidates:
-        if os.path.exists(p):
-            return p
-    return None
-
 def is_port_in_use(port=8000) -> bool:
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
         s.settimeout(0.5)
@@ -131,58 +174,17 @@ def kill_process_on_port(port=8000):
                 parts = line.strip().split()
                 pid = parts[-1]
                 if pid and pid.isdigit() and int(pid) != current_pid:
+                    log_boot(f"kill_process_on_port({port}): Killing PID {pid}")
                     subprocess.call(f'taskkill /F /PID {pid}', shell=True)
-    except Exception:
-        pass
+    except Exception as e:
+        log_boot(f"kill_process_on_port warning: {e}")
 
 def cleanup_stale_zombies():
-    """Kills orphan processes holding port 8000 and orphan DollyPOS.exe processes from earlier crashes."""
-    kill_process_on_port(8000)
-    try:
-        current_pid = os.getpid()
-        output = subprocess.check_output('tasklist /FI "IMAGENAME eq DollyPOS.exe" /FO CSV /NH', shell=True).decode()
-        for line in output.splitlines():
-            parts = line.strip().replace('"', '').split(',')
-            if len(parts) >= 2 and parts[0].lower() == 'dollypos.exe':
-                pid_str = parts[1].strip()
-                if pid_str.isdigit() and int(pid_str) != current_pid:
-                    subprocess.call(f'taskkill /F /PID {pid_str}', shell=True)
-    except Exception:
-        pass
-
-def check_single_instance_or_focus():
-    """
-    Prevents spawning duplicate instances while ensuring stale orphans are cleared.
-    If Dolly POS is already alive on port 8000 AND actively serving the UI:
-    - Focuses the UI window for the user and exits the launcher process.
-    If port 8000 is held by an orphaned terminal or stale zombie:
-    - Kills the zombie on port 8000 so this instance starts cleanly.
-    """
+    """Kills orphan processes holding port 8000 from earlier crashes."""
     if is_port_in_use(8000):
-        try:
-            req = urllib.request.Request("http://127.0.0.1:8000/", headers={"User-Agent": "DollyPOS-Launcher"})
-            with urllib.request.urlopen(req, timeout=1.5) as resp:
-                content = resp.read(200).decode(errors="ignore")
-                if resp.status == 200 and ("<html" in content.lower() or "<!doctype" in content.lower()):
-                    # An active, functional DollyPOS UI is ALREADY running! Focus window and exit.
-                    browser_exe = find_browser_exe()
-                    if browser_exe:
-                        subprocess.Popen([
-                            browser_exe,
-                            "--no-first-run",
-                            "--no-default-browser-check",
-                            "--disable-background-mode",
-                            "--app=http://127.0.0.1:8000"
-                        ])
-                    else:
-                        webbrowser.open("http://127.0.0.1:8000")
-                    sys.exit(0)
-        except Exception:
-            pass
-
-        # Port 8000 is occupied by a stale/broken process or orphan that cannot serve UI. Kill it!
-        cleanup_stale_zombies()
-        time.sleep(1.0)
+        log_boot("Port 8000 is occupied by a stale zombie process. Freeing port 8000...")
+        kill_process_on_port(8000)
+        time.sleep(0.5)
 
 def perform_on_close_sync():
     """Executes on-close Cloud Hub sync and local database snapshot."""
@@ -194,11 +196,11 @@ def perform_on_close_sync():
             backup_service.handle_on_close_backup(exit_db)
         finally:
             exit_db.close()
-    except Exception:
-        pass
+    except Exception as e:
+        log_boot(f"perform_on_close_sync notice: {e}")
 
-def open_browser(server=None):
-    """Wait for backend health endpoint, then open Chrome/Edge in app mode."""
+def open_browser():
+    """Wait for backend health endpoint, then open Chrome/Edge in dedicated app mode."""
     for _ in range(120):  # Wait up to 24s for PostgreSQL connection & migrations
         try:
             with urllib.request.urlopen("http://127.0.0.1:8000/health", timeout=1) as resp:
@@ -214,7 +216,7 @@ def open_browser(server=None):
             profile_dir = os.path.join(tempfile.gettempdir(), "DollyPOS_BrowserProfile")
             os.makedirs(profile_dir, exist_ok=True)
             log_boot(f"open_browser(): Launching browser {browser_exe}...")
-            proc = subprocess.Popen([
+            subprocess.Popen([
                 browser_exe,
                 f"--user-data-dir={profile_dir}",
                 "--no-first-run",
@@ -223,18 +225,7 @@ def open_browser(server=None):
                 "--start-maximized",
                 "--app=http://127.0.0.1:8000"
             ])
-            log_boot("open_browser(): Browser launched successfully.")
-
-            if server:
-                def _watch_exit():
-                    try:
-                        proc.wait()
-                        log_boot("Browser window closed by user. Triggering server shutdown...")
-                        server.should_exit = True
-                    except Exception:
-                        pass
-                threading.Thread(target=_watch_exit, daemon=True).start()
-
+            log_boot("open_browser(): Browser launched successfully in app mode.")
             return
         except Exception as e:
             log_boot(f"open_browser(): Browser launch error: {e}")
@@ -244,10 +235,9 @@ def open_browser(server=None):
 
 def main():
     log_boot("main() entered")
-    # 1. Enforce Single Instance: focus existing if already running, or kill dead zombies on port 8000
-    log_boot("Running check_single_instance_or_focus()...")
-    check_single_instance_or_focus()
-    log_boot("Single instance check passed.")
+
+    # 1. Clear any dead zombie holding port 8000
+    cleanup_stale_zombies()
 
     # 2. Configure Uvicorn server
     log_boot("Configuring Uvicorn server...")
@@ -267,10 +257,9 @@ def main():
     )
     server = uvicorn.Server(config)
 
-    # 3. Start browser opener thread with server reference
+    # 3. Start browser opener thread (does not prematurely kill server)
     log_boot("Starting open_browser thread...")
-    threading.Thread(target=open_browser, args=(server,), daemon=True).start()
-
+    threading.Thread(target=open_browser, daemon=True).start()
 
     # 4. Run Uvicorn server on main thread - stays permanently running
     try:
