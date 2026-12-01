@@ -5,6 +5,7 @@ import requests
 from datetime import datetime, timedelta
 from typing import Optional, Dict, Any, List
 from sqlalchemy.orm import Session
+from app.config import settings
 from app.models.settings import StoreSettings
 
 logger = logging.getLogger(__name__)
@@ -31,8 +32,10 @@ class GoogleDriveService:
         return client_id, client_secret
 
     @staticmethod
-    def get_authorization_url(db: Session, redirect_uri: str = "http://localhost:8001/api/v1/google-drive/callback") -> str:
+    def get_authorization_url(db: Session, redirect_uri: Optional[str] = None) -> str:
         """Generates Google OAuth 2.0 authorization URL for desktop app flow."""
+        if not redirect_uri:
+            redirect_uri = f"http://localhost:{settings.PORT}/api/v1/google-drive/callback"
         st = db.query(StoreSettings).first()
         client_id, _ = GoogleDriveService._get_client_credentials(st)
 
@@ -52,9 +55,11 @@ class GoogleDriveService:
     def exchange_code_for_tokens(
         db: Session, 
         code: str, 
-        redirect_uri: str = "http://localhost:8001/api/v1/google-drive/callback"
+        redirect_uri: Optional[str] = None
     ) -> Dict[str, Any]:
         """Exchanges authorization code for tokens, retrieves user email, and initializes backup folder."""
+        if not redirect_uri:
+            redirect_uri = f"http://localhost:{settings.PORT}/api/v1/google-drive/callback"
         st = db.query(StoreSettings).first()
         if not st:
             st = StoreSettings()

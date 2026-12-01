@@ -11,6 +11,7 @@ from sqlalchemy.orm import Session
 from sqlalchemy import func, text, desc, or_
 
 from app.core.database import get_db
+from app.config import settings
 from app.api.auth_router import get_current_user
 from app.models.user import User, UserRole
 from app.models.invoice import Invoice, InvoiceItem, Payment, PaymentMode
@@ -88,7 +89,7 @@ def get_mobile_network_info(db: Session = Depends(get_db)):
     db.expire_all()
     st = db.query(StoreSettings).first()
     local_ip = get_laptop_local_ip()
-    port = int(os.environ.get("PORT", 8001))
+    port = int(os.environ.get("PORT", settings.PORT))
     ist_now = get_ist_now()
 
     return {
