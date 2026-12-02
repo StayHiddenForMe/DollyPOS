@@ -8,11 +8,14 @@ export const GARMENT_STYLE_OPTIONS: { code: string; label: string }[] = [
   { code: 'C/S', label: 'Cut Sleeves' },
   { code: 'R/N', label: 'Round Neck' },
   { code: 'FNY', label: 'Fancy' },
+  { code: 'BTN', label: 'Button' },
+  { code: 'COL', label: 'Collar' },
+  { code: 'HD', label: 'Hoodie' },
 ];
 
 // Matches legacy trailing " . CODE" or " . CODE1,CODE2" if an older product had it in name
 const DOT_STYLE_SUFFIX_REGEX = /\s+\.\s+([A-Za-z0-9\/\-]{1,8}(?:\s*,\s*[A-Za-z0-9\/\-]{1,8})?)\s*$/i;
-const PRESET_FALLBACK_REGEX = /\s*(?:\.|-)\s*\b((?:F\/S|H\/S|C\/S|R\/N|FNY)(?:\s*,\s*(?:F\/S|H\/S|C\/S|R\/N|FNY))?)\s*$/i;
+const PRESET_FALLBACK_REGEX = /\s*(?:\.|-)\s*\b((?:F\/S|H\/S|C\/S|R\/N|FNY|BTN|COL|HD)(?:\s*,\s*(?:F\/S|H\/S|C\/S|R\/N|FNY|BTN|COL|HD))?)\s*$/i;
 
 export function parseStyleCodeString(rawCodeStr?: string | null): string[] {
   if (!rawCodeStr || rawCodeStr === 'NONE') return [];

@@ -28,7 +28,7 @@ import {
   CheckCircle2,
   PieChart
 } from 'lucide-react';
-import { formatINR } from '../utils/formatters';
+import { formatINR, formatCompactINR } from '../utils/formatters';
 
 export const DashboardPage: React.FC = () => {
   const { user, isOwner } = useAuthStore();
@@ -242,88 +242,110 @@ export const DashboardPage: React.FC = () => {
 
       {/* Main KPI Row */}
       {metrics && (
-        <div className="grid grid-cols-4 gap-3">
-          <div className="bg-white dark:bg-slate-900 p-4 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-xs relative overflow-hidden">
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-bold text-slate-400 uppercase tracking-wider">Today's Sales</span>
-              <div className="p-2 rounded-xl bg-pink-50 dark:bg-pink-950/40 text-pink-600">
+        <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3">
+          <div className="bg-white dark:bg-slate-900 p-4 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-xs relative overflow-hidden min-w-0 flex flex-col justify-between">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-bold text-slate-400 uppercase tracking-wider truncate">Today's Sales</span>
+              <div className="p-2 rounded-xl bg-pink-50 dark:bg-pink-950/40 text-pink-600 shrink-0">
                 <ShoppingBag className="w-4 h-4" />
               </div>
             </div>
-            <div className="mt-2 flex items-baseline justify-between">
-              <span className="text-2xl font-black text-slate-900 dark:text-white font-mono">
-                {formatINR(metrics.today_sales)}
+            <div className="mt-2 flex flex-wrap items-baseline justify-between gap-x-2 gap-y-1">
+              <span
+                title={formatINR(metrics.today_sales)}
+                className="text-xl 2xl:text-2xl font-black text-slate-900 dark:text-white font-mono whitespace-nowrap shrink-0"
+              >
+                {formatCompactINR(metrics.today_sales)}
               </span>
-              <span className="text-xs font-bold text-pink-600">
+              <span className="text-xs font-bold text-pink-600 whitespace-nowrap shrink-0">
                 {metrics.today_bills_count} bills
               </span>
             </div>
-            <div className="mt-2 pt-2 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between text-[11px] text-slate-500">
-              <span>Avg Ticket: <strong className="text-slate-800 dark:text-slate-200 font-mono">{formatINR(metrics.avg_bill_value)}</strong></span>
-              <span className="text-emerald-600 font-bold font-mono">GP: {formatINR(metrics.today_gross_profit)}</span>
+            <div className="mt-2 pt-2 border-t border-slate-100 dark:border-slate-800 flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 text-[11px] text-slate-500">
+              <span className="whitespace-nowrap">
+                Avg Ticket: <strong title={formatINR(metrics.avg_bill_value)} className="text-slate-800 dark:text-slate-200 font-mono">{formatCompactINR(metrics.avg_bill_value)}</strong>
+              </span>
+              <span title={formatINR(metrics.today_gross_profit)} className="text-emerald-600 font-bold font-mono whitespace-nowrap">
+                GP: {formatCompactINR(metrics.today_gross_profit)}
+              </span>
             </div>
           </div>
 
-          <div className="bg-white dark:bg-slate-900 p-4 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-xs">
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-bold text-slate-400 uppercase tracking-wider">Monthly Revenue</span>
-              <div className="p-2 rounded-xl bg-purple-50 dark:bg-purple-950/40 text-purple-600">
+          <div className="bg-white dark:bg-slate-900 p-4 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-xs min-w-0 flex flex-col justify-between">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-bold text-slate-400 uppercase tracking-wider truncate">Monthly Revenue</span>
+              <div className="p-2 rounded-xl bg-purple-50 dark:bg-purple-950/40 text-purple-600 shrink-0">
                 <TrendingUp className="w-4 h-4" />
               </div>
             </div>
-            <div className="mt-2 flex items-baseline justify-between">
-              <span className="text-2xl font-black text-slate-900 dark:text-white font-mono">
-                {formatINR(metrics.month_sales)}
+            <div className="mt-2 flex flex-wrap items-baseline justify-between gap-x-2 gap-y-1">
+              <span
+                title={formatINR(metrics.month_sales)}
+                className="text-xl 2xl:text-2xl font-black text-slate-900 dark:text-white font-mono whitespace-nowrap shrink-0"
+              >
+                {formatCompactINR(metrics.month_sales)}
               </span>
-              <span className="text-xs font-bold text-emerald-600 flex items-center gap-0.5">
+              <span className="text-xs font-bold text-emerald-600 flex items-center gap-0.5 whitespace-nowrap shrink-0">
                 <ArrowUpRight className="w-3.5 h-3.5" /> +12.4% MoM
               </span>
             </div>
-            <div className="mt-2 pt-2 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between text-[11px] text-slate-500">
-              <span>Mo Expenses: <strong className="text-rose-600 font-mono">{formatINR(metrics.month_expenses)}</strong></span>
-              <span className="text-slate-400">Current Month</span>
+            <div className="mt-2 pt-2 border-t border-slate-100 dark:border-slate-800 flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 text-[11px] text-slate-500">
+              <span className="whitespace-nowrap">
+                Mo Exp: <strong title={formatINR(metrics.month_expenses)} className="text-rose-600 font-mono">{formatCompactINR(metrics.month_expenses)}</strong>
+              </span>
+              <span className="text-slate-400 whitespace-nowrap">Current Month</span>
             </div>
           </div>
 
-          <div className="bg-white dark:bg-slate-900 p-4 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-xs">
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-bold text-slate-400 uppercase tracking-wider">Today's Net Profit</span>
-              <div className="p-2 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 text-emerald-600">
+          <div className="bg-white dark:bg-slate-900 p-4 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-xs min-w-0 flex flex-col justify-between">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-bold text-slate-400 uppercase tracking-wider truncate">Today's Net Profit</span>
+              <div className="p-2 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 text-emerald-600 shrink-0">
                 <Activity className="w-4 h-4" />
               </div>
             </div>
-            <div className="mt-2 flex items-baseline justify-between">
-              <span className={`text-2xl font-black font-mono ${metrics.today_net_profit >= 0 ? 'text-emerald-600' : 'text-rose-600'}`}>
-                {formatINR(metrics.today_net_profit)}
+            <div className="mt-2 flex flex-wrap items-baseline justify-between gap-x-2 gap-y-1">
+              <span
+                title={formatINR(metrics.today_net_profit)}
+                className={`text-xl 2xl:text-2xl font-black font-mono whitespace-nowrap shrink-0 ${metrics.today_net_profit >= 0 ? 'text-emerald-600' : 'text-rose-600'}`}
+              >
+                {formatCompactINR(metrics.today_net_profit)}
               </span>
-              <span className="text-[10px] font-bold px-2 py-0.5 rounded-md bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300">
-                After COGS & Expenses
+              <span className="text-[10px] font-bold px-2 py-0.5 rounded-md bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 whitespace-nowrap shrink-0">
+                After COGS &amp; Exp
               </span>
             </div>
-            <div className="mt-2 pt-2 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between text-[11px] text-slate-500">
-              <span>Expenses: <strong className="text-rose-500 font-mono">{formatINR(metrics.today_expenses)}</strong></span>
-              <span>Drawer Cash: <strong className="font-mono text-slate-800 dark:text-slate-200">{formatINR(metrics.today_cash)}</strong></span>
+            <div className="mt-2 pt-2 border-t border-slate-100 dark:border-slate-800 flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 text-[11px] text-slate-500">
+              <span className="whitespace-nowrap">
+                Exp: <strong title={formatINR(metrics.today_expenses)} className="text-rose-500 font-mono">{formatCompactINR(metrics.today_expenses)}</strong>
+              </span>
+              <span className="whitespace-nowrap">
+                Cash: <strong title={formatINR(metrics.today_cash)} className="font-mono text-slate-800 dark:text-slate-200">{formatCompactINR(metrics.today_cash)}</strong>
+              </span>
             </div>
           </div>
 
-          <div className="bg-white dark:bg-slate-900 p-4 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-xs">
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-bold text-slate-400 uppercase tracking-wider">Inventory Valuation</span>
-              <div className="p-2 rounded-xl bg-amber-50 dark:bg-amber-950/40 text-amber-600">
+          <div className="bg-white dark:bg-slate-900 p-4 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-xs min-w-0 flex flex-col justify-between">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-bold text-slate-400 uppercase tracking-wider truncate">Inventory Valuation</span>
+              <div className="p-2 rounded-xl bg-amber-50 dark:bg-amber-950/40 text-amber-600 shrink-0">
                 <Package className="w-4 h-4" />
               </div>
             </div>
-            <div className="mt-2 flex items-baseline justify-between">
-              <span className="text-2xl font-black text-slate-900 dark:text-white font-mono">
-                {formatINR(metrics.inventory_valuation)}
+            <div className="mt-2 flex flex-wrap items-baseline justify-between gap-x-2 gap-y-1">
+              <span
+                title={formatINR(metrics.inventory_valuation)}
+                className="text-xl 2xl:text-2xl font-black text-slate-900 dark:text-white font-mono whitespace-nowrap shrink-0"
+              >
+                {formatCompactINR(metrics.inventory_valuation)}
               </span>
-              <span className="text-xs font-bold text-amber-600">
+              <span className="text-xs font-bold text-amber-600 whitespace-nowrap shrink-0">
                 {metrics.low_stock_count} Low Stock
               </span>
             </div>
-            <div className="mt-2 pt-2 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between text-[11px] text-slate-500">
-              <span>Wholesale Cost Basis</span>
-              <span className="text-pink-600 font-bold font-mono">Live Sync ✓</span>
+            <div className="mt-2 pt-2 border-t border-slate-100 dark:border-slate-800 flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 text-[11px] text-slate-500">
+              <span className="whitespace-nowrap">Wholesale Cost Basis</span>
+              <span className="text-pink-600 font-bold font-mono whitespace-nowrap">Live Sync ✓</span>
             </div>
           </div>
         </div>
@@ -597,35 +619,44 @@ export const DashboardPage: React.FC = () => {
 
       {/* Cash Flow & Business Liquidity Strip */}
       {cashFlow && (
-        <div className="grid grid-cols-3 gap-3">
-          <div className="bg-white dark:bg-slate-900 p-4 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-xs space-y-1">
-            <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block">Total Inflow (Cash + UPI)</span>
-            <div className="text-xl font-black font-mono text-emerald-600">
-              {formatINR(cashFlow.total_cash_inflow + cashFlow.total_upi_inflow)}
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+          <div className="bg-white dark:bg-slate-900 p-4 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-xs space-y-1 min-w-0">
+            <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block truncate">Total Inflow (Cash + UPI)</span>
+            <div
+              title={formatINR(cashFlow.total_cash_inflow + cashFlow.total_upi_inflow)}
+              className="text-xl font-black font-mono text-emerald-600 whitespace-nowrap"
+            >
+              {formatCompactINR(cashFlow.total_cash_inflow + cashFlow.total_upi_inflow)}
             </div>
-            <div className="text-[10px] text-slate-400 flex items-center justify-between pt-1 border-t">
-              <span>Cash: {formatINR(cashFlow.total_cash_inflow)}</span>
-              <span>UPI: {formatINR(cashFlow.total_upi_inflow)}</span>
+            <div className="text-[10px] text-slate-400 flex flex-wrap items-center justify-between gap-2 pt-1 border-t">
+              <span title={formatINR(cashFlow.total_cash_inflow)} className="whitespace-nowrap">Cash: {formatCompactINR(cashFlow.total_cash_inflow)}</span>
+              <span title={formatINR(cashFlow.total_upi_inflow)} className="whitespace-nowrap">UPI: {formatCompactINR(cashFlow.total_upi_inflow)}</span>
             </div>
           </div>
 
-          <div className="bg-white dark:bg-slate-900 p-4 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-xs space-y-1">
-            <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block">Total Outflow (Shop Expenses)</span>
-            <div className="text-xl font-black font-mono text-rose-600">
-              {formatINR(cashFlow.total_expenses_outflow)}
+          <div className="bg-white dark:bg-slate-900 p-4 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-xs space-y-1 min-w-0">
+            <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block truncate">Total Outflow (Shop Expenses)</span>
+            <div
+              title={formatINR(cashFlow.total_expenses_outflow)}
+              className="text-xl font-black font-mono text-rose-600 whitespace-nowrap"
+            >
+              {formatCompactINR(cashFlow.total_expenses_outflow)}
             </div>
-            <div className="text-[10px] text-slate-400 pt-1 border-t">
+            <div className="text-[10px] text-slate-400 pt-1 border-t truncate">
               Rent, Staff Salaries, Tea/Snacks, Electricity
             </div>
           </div>
 
-          <div className="bg-white dark:bg-slate-900 p-4 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-xs space-y-1">
-            <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block">Net Liquidity Generated</span>
-            <div className="text-xl font-black font-mono text-slate-900 dark:text-white">
-              {formatINR(cashFlow.net_cash_flow)}
+          <div className="bg-white dark:bg-slate-900 p-4 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-xs space-y-1 min-w-0">
+            <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block truncate">Net Liquidity Generated</span>
+            <div
+              title={formatINR(cashFlow.net_cash_flow)}
+              className={`text-xl font-black font-mono whitespace-nowrap ${cashFlow.net_cash_flow >= 0 ? 'text-slate-900 dark:text-white' : 'text-rose-600'}`}
+            >
+              {formatCompactINR(cashFlow.net_cash_flow)}
             </div>
-            <div className="text-[10px] text-emerald-600 font-bold pt-1 border-t">
-              ✓ Ready for Reinvestment & Procurement
+            <div className="text-[10px] text-emerald-600 font-bold pt-1 border-t truncate">
+              ✓ Ready for Reinvestment &amp; Procurement
             </div>
           </div>
         </div>

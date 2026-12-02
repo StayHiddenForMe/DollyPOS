@@ -106,6 +106,10 @@ class ProductUpdate(BaseModel):
     is_active: Optional[bool] = None
     price_change_reason: Optional[str] = "Price Update"
 
+class ProductRestockUpdate(ProductUpdate):
+    add_stock_qty: int = Field(default=0, ge=0)
+    restock_reason: Optional[str] = "Quick Restock"
+
 class ProductPriceHistoryOut(BaseModel):
     id: int
     product_id: int
@@ -134,6 +138,7 @@ class RestockDamagedRequest(BaseModel):
 
 class ProductOut(ProductBase):
     id: int
+    average_landed_cost: Optional[float] = 0.0
     created_at: datetime
     updated_at: datetime
     last_purchased_at: Optional[datetime] = None

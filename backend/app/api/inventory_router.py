@@ -14,7 +14,7 @@ from app.models.product import Product
 from app.models.category import Category, Subcategory
 from app.models.product_price_history import ProductPriceHistory
 from app.schemas.product_schema import (
-    ProductCreate, ProductUpdate, ProductOut, ProductSearchResult,
+    ProductCreate, ProductUpdate, ProductRestockUpdate, ProductOut, ProductSearchResult,
     ProductMultiSizeCreate, ProductPriceHistoryOut, MarkDamagedRequest, RestockDamagedRequest
 )
 from app.core.audit import log_action
@@ -318,7 +318,9 @@ def list_products(
                 Product.name.ilike(s),
                 Product.manufacture_code.ilike(s),
                 Product.vendor_code.ilike(s),
-                Product.brand.ilike(s)
+                Product.brand.ilike(s),
+                Product.color.ilike(s),
+                Product.size.ilike(s)
             )
         )
     if category_id:
@@ -594,20 +596,17 @@ def create_multi_size_products(
 def get_product_price_history(product_id: int, db: Session = Depends(get_db)):
     return db.query(ProductPriceHistory).filter(ProductPriceHistory.product_id == product_id).order_by(desc(ProductPriceHistory.created_at)).all()
 
-@router.put("/{product_id}", response_model=ProductOut)
-def update_product(
-    product_id: int,
-    product_in: ProductUpdate,
-    current_user: User = Depends(get_current_user),
-    db: Session = Depends(get_db)
-):
-    product = db.query(Product).filter(Product.id == product_id).first()
-    if not product:
-        raise HTTPException(status_code=404, detail="Product not found")
-
-    update_data = product_in.model_dump(exclude_unset=True)
-    reason = update_data.pop("price_change_reason", "Price Update")
-    
+def _apply_product_updates(
+    db: Session,
+    product: Product,
+    update_data: dict,
+    current_user: User,
+    reason: str = "Price Update",
+    use_avco_for_margin: bool = False,
+    orig_prices: Optional[tuple] = None,
+    action_type: str = "UPDATE_PRODUCT"
+) -> ProductOut:
+    """Shared helper to validate, normalize, audit, and commit product updates."""
     if "barcode" in update_data and update_data["barcode"] != product.barcode:
         existing = db.query(Product).filter(Product.barcode == update_data["barcode"]).first()
         if existing:
@@ -618,7 +617,11 @@ def update_product(
         if new_dial_code and str(new_dial_code).strip():
             clean_code = str(new_dial_code).strip().upper()
             if clean_code != (product.speed_dial_code or "").upper():
-                dup = db.query(Product).filter(Product.is_active == True, Product.id != product.id, func.upper(Product.speed_dial_code) == clean_code).first()
+                dup = db.query(Product).filter(
+                    Product.is_active == True,
+                    Product.id != product.id,
+                    func.upper(Product.speed_dial_code) == clean_code
+                ).first()
                 if dup:
                     raise HTTPException(status_code=400, detail=f"Speed dial code '{clean_code}' is already assigned to '{dup.name}'")
             update_data["speed_dial_code"] = clean_code
@@ -641,17 +644,24 @@ def update_product(
         else:
             update_data["size"] = None
 
-    p_price_old = product.purchase_price
-    t_cost_old = getattr(product, "transportation_cost", 0.0) or 0.0
-    s_price_old = product.selling_price
-    mrp_old = product.mrp
+    if orig_prices is not None:
+        p_price_old, t_cost_old, s_price_old, mrp_old = orig_prices
+    else:
+        p_price_old = product.purchase_price
+        t_cost_old = getattr(product, "transportation_cost", 0.0) or 0.0
+        s_price_old = product.selling_price
+        mrp_old = product.mrp
 
     p_price = update_data.get("purchase_price", product.purchase_price)
     t_cost = update_data.get("transportation_cost", getattr(product, "transportation_cost", 0.0) or 0.0)
     s_price = update_data.get("selling_price", product.selling_price)
     mrp_new = update_data.get("mrp", product.mrp)
 
-    effective_cost = (p_price or 0.0) + (t_cost or 0.0)
+    if use_avco_for_margin and float(product.average_landed_cost or 0.0) > 0:
+        effective_cost = float(product.average_landed_cost)
+    else:
+        effective_cost = (p_price or 0.0) + (t_cost or 0.0)
+
     if effective_cost > 0 and s_price > 0:
         update_data["margin_percent"] = round(((s_price - effective_cost) / effective_cost) * 100, 2)
 
@@ -679,7 +689,7 @@ def update_product(
         )
 
     for field, value in update_data.items():
-        if field != "stock_quantity": # already adjusted with ledger record if changed
+        if field != "stock_quantity":
             setattr(product, field, value)
 
     if price_changed:
@@ -700,9 +710,91 @@ def update_product(
     db.commit()
     db.refresh(product)
 
-    log_action(db, user_id=current_user.id, action_type="UPDATE_PRODUCT", entity="PRODUCT", entity_id=str(product.id))
+    log_action(db, user_id=current_user.id, action_type=action_type, entity="PRODUCT", entity_id=str(product.id))
     trigger_instant_cloud_sync()
-    return ProductOut.model_validate(product)
+    p_out = ProductOut.model_validate(product)
+    p_out.category_name = product.category.name if product.category else None
+    p_out.subcategory_name = product.subcategory.name if product.subcategory else None
+    return p_out
+
+
+@router.put("/{product_id}", response_model=ProductOut)
+def update_product(
+    product_id: int,
+    product_in: ProductUpdate,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db)
+):
+    product = db.query(Product).options(
+        joinedload(Product.category),
+        joinedload(Product.subcategory)
+    ).filter(Product.id == product_id).first()
+    if not product:
+        raise HTTPException(status_code=404, detail="Product not found")
+
+    update_data = product_in.model_dump(exclude_unset=True)
+    reason = update_data.pop("price_change_reason", "Price Update")
+    return _apply_product_updates(db, product, update_data, current_user, reason=reason)
+
+
+@router.post("/{product_id}/restock", response_model=ProductOut)
+def restock_and_update_product(
+    product_id: int,
+    payload: ProductRestockUpdate,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db)
+):
+    """
+    Quick Restock + Update Existing Product:
+    - If add_stock_qty > 0: records Moving AVCO purchase inward (blending old AVCO with incoming batch cost).
+    - Updates any modified product fields, GST, and Price History atomically.
+    """
+    product = db.query(Product).options(
+        joinedload(Product.category),
+        joinedload(Product.subcategory)
+    ).filter(Product.id == product_id, Product.is_active == True).first()
+    if not product:
+        raise HTTPException(status_code=404, detail="Active product not found")
+
+    orig_prices = (
+        product.purchase_price,
+        getattr(product, "transportation_cost", 0.0) or 0.0,
+        product.selling_price,
+        product.mrp
+    )
+
+    update_data = payload.model_dump(exclude_unset=True)
+    add_qty = int(update_data.pop("add_stock_qty", 0) or 0)
+    restock_reason = update_data.pop("restock_reason", None) or "Quick Restock"
+    reason = update_data.pop("price_change_reason", None) or (f"Quick Restock (+{add_qty} pcs)" if add_qty > 0 else restock_reason)
+
+    if add_qty > 0:
+        # Remove manual stock_quantity override so inward math exclusively increments stock cleanly
+        update_data.pop("stock_quantity", None)
+        inward_cost = update_data.get("purchase_price", product.purchase_price)
+        inward_transport = update_data.get("transportation_cost", getattr(product, "transportation_cost", 0.0) or 0.0)
+        movement = inventory_ledger_service.record_purchase_inward(
+            db=db,
+            product=product,
+            quantity=add_qty,
+            unit_cost_price=inward_cost,
+            allocated_freight=inward_transport,
+            purchase_number=None,
+            user_id=current_user.id
+        )
+        movement.reason = f"Quick Restock (+{add_qty} pcs)"
+
+    return _apply_product_updates(
+        db=db,
+        product=product,
+        update_data=update_data,
+        current_user=current_user,
+        reason=reason,
+        use_avco_for_margin=(add_qty > 0),
+        orig_prices=orig_prices,
+        action_type="RESTOCK_PRODUCT" if add_qty > 0 else "UPDATE_PRODUCT"
+    )
+
 
 @router.put("/{product_id}/speed-dial", response_model=ProductOut)
 def toggle_product_speed_dial(

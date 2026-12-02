@@ -75,6 +75,7 @@ export const CartItemRow: React.FC<CartItemRowProps> = ({ item, index, isSelecte
           <span className="text-xs text-slate-400">₹</span>
           <input
             type="number"
+            tabIndex={-1}
             value={item.unit_price}
             onFocus={(e) => e.target.select()}
             onClick={(e) => (e.target as HTMLInputElement).select()}
@@ -90,6 +91,8 @@ export const CartItemRow: React.FC<CartItemRowProps> = ({ item, index, isSelecte
       <td className="py-2.5 px-3 w-36" onClick={(e) => e.stopPropagation()}>
         <div className="flex items-center justify-center space-x-1 bg-slate-100 dark:bg-slate-800 p-1 rounded-lg border border-slate-200 dark:border-slate-700 w-fit mx-auto">
           <button
+            type="button"
+            tabIndex={-1}
             onClick={() => updateQuantity(item.cart_item_id, item.quantity - 1)}
             className="w-7 h-7 flex items-center justify-center rounded bg-white dark:bg-slate-700 text-slate-700 dark:text-slate-200 hover:bg-pink-50 hover:text-pink-600 shadow-xs active:scale-95 transition-all font-bold"
             title="Decrease"
@@ -100,6 +103,7 @@ export const CartItemRow: React.FC<CartItemRowProps> = ({ item, index, isSelecte
           <input
             ref={qtyInputRef}
             type="number"
+            tabIndex={-1}
             value={item.quantity}
             onFocus={(e) => e.target.select()}
             onClick={(e) => (e.target as HTMLInputElement).select()}
@@ -109,6 +113,8 @@ export const CartItemRow: React.FC<CartItemRowProps> = ({ item, index, isSelecte
           />
 
           <button
+            type="button"
+            tabIndex={-1}
             onClick={() => updateQuantity(item.cart_item_id, item.quantity + 1)}
             className="w-7 h-7 flex items-center justify-center rounded bg-white dark:bg-slate-700 text-slate-700 dark:text-slate-200 hover:bg-pink-50 hover:text-pink-600 shadow-xs active:scale-95 transition-all font-bold"
             title="Increase"
@@ -124,6 +130,7 @@ export const CartItemRow: React.FC<CartItemRowProps> = ({ item, index, isSelecte
           <span className="text-xs text-slate-400">-₹</span>
           <input
             type="number"
+            tabIndex={-1}
             value={item.discount_amount || ''}
             placeholder="0"
             onFocus={(e) => e.target.select()}
@@ -143,6 +150,8 @@ export const CartItemRow: React.FC<CartItemRowProps> = ({ item, index, isSelecte
       {/* Action Remove */}
       <td className="py-2.5 px-2 text-center w-10" onClick={(e) => e.stopPropagation()}>
         <button
+          type="button"
+          tabIndex={-1}
           onClick={() => removeItem(item.cart_item_id)}
           className="p-1.5 text-slate-300 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40 rounded-lg transition-colors"
           title="Remove Item"

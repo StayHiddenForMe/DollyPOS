@@ -27,7 +27,8 @@ import {
   ArrowUpDown,
   ArrowUp,
   ArrowDown,
-  X
+  X,
+  Eye
 } from 'lucide-react';
 import { formatINR, formatDisplayName } from '../utils/formatters';
 import { ProductFormModal } from '../components/inventory/ProductFormModal';
@@ -85,7 +86,9 @@ export const InventoryPage: React.FC = () => {
 
   // Modals
   const [isFormOpen, setIsFormOpen] = useState(false);
+  const [isFormMinimized, setIsFormMinimized] = useState(false);
   const [editingProduct, setEditingProduct] = useState<Product | null>(null);
+  const [externalQuickEditProduct, setExternalQuickEditProduct] = useState<Product | null>(null);
   const [labelProduct, setLabelProduct] = useState<Product | null>(null);
   const [historyProduct, setHistoryProduct] = useState<Product | null>(null);
   const [isDeletedModalOpen, setIsDeletedModalOpen] = useState(false);
@@ -212,12 +215,23 @@ export const InventoryPage: React.FC = () => {
   };
 
   const handleEdit = (p: Product) => {
+    if (isFormOpen && isFormMinimized && !editingProduct) {
+      setExternalQuickEditProduct(p);
+      setIsFormMinimized(false);
+      return;
+    }
     setEditingProduct(p);
+    setIsFormMinimized(false);
     setIsFormOpen(true);
   };
 
   const handleAddNew = () => {
+    if (isFormOpen && isFormMinimized && !editingProduct) {
+      setIsFormMinimized(false);
+      return;
+    }
     setEditingProduct(null);
+    setIsFormMinimized(false);
     setIsFormOpen(true);
   };
 
@@ -413,10 +427,23 @@ export const InventoryPage: React.FC = () => {
 
           <button
             onClick={handleAddNew}
-            className="px-4 py-2 rounded-xl bg-pink-600 hover:bg-pink-500 text-white font-bold text-xs flex items-center space-x-1.5 shadow-md shadow-pink-600/20 transition-all active:scale-95"
+            className={`px-4 py-2 rounded-xl text-white font-bold text-xs flex items-center space-x-1.5 shadow-md transition-all active:scale-95 ${
+              isFormOpen && isFormMinimized && !editingProduct
+                ? 'bg-amber-600 hover:bg-amber-500 shadow-amber-600/25 animate-pulse'
+                : 'bg-pink-600 hover:bg-pink-500 shadow-pink-600/20'
+            }`}
           >
-            <Plus className="w-4 h-4" />
-            <span>Add Kids Product</span>
+            {isFormOpen && isFormMinimized && !editingProduct ? (
+              <>
+                <Eye className="w-4 h-4" />
+                <span>Resume Add Session</span>
+              </>
+            ) : (
+              <>
+                <Plus className="w-4 h-4" />
+                <span>Add Kids Product</span>
+              </>
+            )}
           </button>
         </div>
       </div>
@@ -747,13 +774,18 @@ export const InventoryPage: React.FC = () => {
                             <History className="w-4 h-4" />
                           </button>
 
-                          {/* 3. Edit */}
+                          {/* 3. Edit / Load into Active Add Form */}
                           <button
                             onClick={() => handleEdit(p)}
-                            className="p-1 text-slate-400 hover:text-slate-700 hover:bg-slate-100 rounded-lg transition-colors"
-                            title="Edit Product Details"
+                            className={`p-1 rounded-lg transition-colors flex items-center gap-1 ${
+                              isFormOpen && isFormMinimized && !editingProduct
+                                ? 'px-2 py-1 bg-indigo-50 text-indigo-700 hover:bg-indigo-100 dark:bg-indigo-950 dark:text-indigo-300 font-bold text-[10.5px]'
+                                : 'text-slate-400 hover:text-slate-700 hover:bg-slate-100'
+                            }`}
+                            title={isFormOpen && isFormMinimized && !editingProduct ? 'Load into Open Add Form to Update / +Stock' : 'Edit Product Details'}
                           >
-                            <Edit3 className="w-4 h-4" />
+                            <Edit3 className="w-3.5 h-3.5" />
+                            {isFormOpen && isFormMinimized && !editingProduct && <span>Update / +Stock</span>}
                           </button>
 
                           {/* 4. Delete (Owner only) */}
@@ -817,13 +849,22 @@ export const InventoryPage: React.FC = () => {
         </div>
       </div>
 
-      {/* Product Form Modal */}
+      {/* Product Form Modal (stays mounted while minimized for Peek Inventory) */}
       {isFormOpen && (
         <ProductFormModal
           isOpen={isFormOpen}
           product={editingProduct}
           categories={categories}
-          onClose={() => setIsFormOpen(false)}
+          isMinimized={isFormMinimized}
+          onMinimizeChange={setIsFormMinimized}
+          externalQuickEditProduct={externalQuickEditProduct}
+          onExternalQuickEditHandled={() => setExternalQuickEditProduct(null)}
+          onClose={() => {
+            setIsFormOpen(false);
+            setIsFormMinimized(false);
+            setEditingProduct(null);
+            setExternalQuickEditProduct(null);
+          }}
           onSaveSuccess={() => {
             fetchProducts();
             fetchAllColors();

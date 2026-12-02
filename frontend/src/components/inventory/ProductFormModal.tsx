@@ -2,7 +2,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import { Product, Category, Vendor } from '../../types';
 import api from '../../utils/api';
 import { formatDisplayName } from '../../utils/formatters';
-import { X, Tag, Check, Truck, Lock, Unlock, Percent, Plus, Minus, Printer, Trash2, Barcode, RefreshCw, Package } from 'lucide-react';
+import { X, Tag, Check, Truck, Lock, Unlock, Percent, Plus, Minus, Printer, Trash2, Barcode, RefreshCw, Package, Search, Eye, ArrowLeft, Edit3, Sparkles, Maximize2 } from 'lucide-react';
 import {
   GARMENT_STYLE_OPTIONS,
   parseProductStyleCode,
@@ -19,6 +19,10 @@ interface ProductFormModalProps {
   isOpen: boolean;
   product?: Product | null;
   categories: Category[];
+  isMinimized?: boolean;
+  onMinimizeChange?: (minimized: boolean) => void;
+  externalQuickEditProduct?: Product | null;
+  onExternalQuickEditHandled?: () => void;
   onClose: () => void;
   onSaveSuccess: () => void;
 }
@@ -70,16 +74,41 @@ const FESTIVAL_PRESETS = [
 
 const CUSTOM_STYLE_CODES_KEY = 'dollypos_custom_style_codes';
 const BARCODE_QUEUE_ENABLED_KEY = 'dollypos_form_barcode_queue_enabled';
+const LIVE_INVENTORY_PANEL_KEY = 'dollypos_form_live_inventory_enabled';
 
 const capitalizeFirstWord = (val: string): string => {
   if (!val) return val;
   return val.replace(/^(\s*)([a-z])/, (_, spaces, ch) => `${spaces}${ch.toUpperCase()}`);
 };
 
+const LockToggleButton: React.FC<{
+  locked: boolean;
+  onToggle: () => void;
+  title: string;
+}> = ({ locked, onToggle, title }) => (
+  <button
+    type="button"
+    tabIndex={-1}
+    onClick={onToggle}
+    title={`${title} (${locked ? 'Locked — click to unlock' : 'Unlocked — click to lock'})`}
+    className={`w-5 h-5 rounded-md flex items-center justify-center border transition-colors shrink-0 ${
+      locked
+        ? 'border-rose-300 dark:border-rose-800 bg-rose-50 text-rose-600 dark:bg-rose-950/80 dark:text-rose-400 hover:bg-rose-100'
+        : 'border-slate-200 dark:border-slate-700 bg-white text-slate-400 dark:bg-slate-800 dark:text-slate-400 hover:text-emerald-600 hover:border-emerald-300'
+    }`}
+  >
+    {locked ? <Lock className="w-3 h-3" /> : <Unlock className="w-3 h-3" />}
+  </button>
+);
+
 export const ProductFormModal: React.FC<ProductFormModalProps> = ({
   isOpen,
   product,
   categories,
+  isMinimized = false,
+  onMinimizeChange,
+  externalQuickEditProduct,
+  onExternalQuickEditHandled,
   onClose,
   onSaveSuccess
 }) => {
@@ -109,6 +138,11 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
   // Sizes Lock (kept until modal is closed)
   const [lockedSizes, setLockedSizes] = useState<string[]>([]);
   const [isSizeLocked, setIsSizeLocked] = useState<boolean>(false);
+
+  // Season Lock (kept until modal is closed)
+  const [lockedSeason, setLockedSeason] = useState<string>('All-Season');
+  const [lockedCustomSeason, setLockedCustomSeason] = useState<string>('');
+  const [isSeasonLocked, setIsSeasonLocked] = useState<boolean>(true);
 
   const [formData, setFormData] = useState({
     name: '',
@@ -168,6 +202,41 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
   const [startSlot, setStartSlot] = useState<StartSlot>('left');
   const queueListRef = useRef<HTMLDivElement>(null);
 
+  // Left-side Live Inventory Panel & Quick Restock / Update Mode states
+  const [showLiveInventory, setShowLiveInventory] = useState<boolean>(() => {
+    try {
+      const saved = localStorage.getItem(LIVE_INVENTORY_PANEL_KEY);
+      return saved !== null ? JSON.parse(saved) : true;
+    } catch {
+      return true;
+    }
+  });
+  const [liveInventorySearch, setLiveInventorySearch] = useState('');
+  const [liveInventoryCategoryId, setLiveInventoryCategoryId] = useState<number | undefined>(undefined);
+  const [liveInventoryItems, setLiveInventoryItems] = useState<Product[]>([]);
+  const [liveInventoryTotal, setLiveInventoryTotal] = useState(0);
+  const [liveInventoryLoading, setLiveInventoryLoading] = useState(false);
+  const [liveInventoryRefreshTick, setLiveInventoryRefreshTick] = useState(0);
+  const [sessionHighlightedIds, setSessionHighlightedIds] = useState<number[]>([]);
+  const [addedBarcodeToastId, setAddedBarcodeToastId] = useState<number | null>(null);
+
+  // Live auto-similar match while typing Product Name
+  const [similarProducts, setSimilarProducts] = useState<Product[]>([]);
+  const [similarLoading, setSimilarLoading] = useState(false);
+
+  // Quick Update / Restock Existing Product inside an active Add session
+  const [quickEditProduct, setQuickEditProduct] = useState<Product | null>(null);
+  const [restockAddQty, setRestockAddQty] = useState<number>(0);
+  const [queueRestockStickers, setQueueRestockStickers] = useState<boolean>(true);
+  const savedAddDraftRef = useRef<{
+    formData: typeof formData;
+    selectedSizes: string[];
+    setVariants: SetVariantRow[];
+  } | null>(null);
+  const restockQtyInputRef = useRef<HTMLInputElement>(null);
+
+  const activeEditProduct = product || quickEditProduct || null;
+
   useEffect(() => {
     if (queueListRef.current) {
       queueListRef.current.scrollTop = queueListRef.current.scrollHeight;
@@ -196,6 +265,35 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
     setBarcodeQueue(prev => prev.filter(item => item.uid !== uid));
   };
 
+  const handleAddExistingToBarcodeQueue = (target: Product) => {
+    setBarcodeQueue(prev => {
+      const existingIdx = prev.findIndex(
+        q => (q.productId && q.productId === target.id) || q.barcode === target.barcode
+      );
+      if (existingIdx >= 0) {
+        return prev.map((q, idx) => idx === existingIdx ? { ...q, copies: q.copies + 1 } : q);
+      }
+      return [
+        ...prev,
+        {
+          uid: `${target.id}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+          productId: target.id,
+          name: target.name,
+          barcode: target.barcode,
+          size: target.size || undefined,
+          color: target.color || undefined,
+          styleCode: target.fabric || undefined,
+          mrp: target.mrp || target.selling_price || 0,
+          copies: 1
+        }
+      ];
+    });
+    setAddedBarcodeToastId(target.id);
+    setTimeout(() => {
+      setAddedBarcodeToastId(curr => (curr === target.id ? null : curr));
+    }, 1000);
+  };
+
   const handlePrintQueuedBarcodes = () => {
     if (barcodeQueue.length === 0) return;
     const stickerItems: PrintStickerItem[] = [];
@@ -215,17 +313,91 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
     printBarcodeStickers(stickerItems, '2UP_50x25', startSlot);
   };
 
-  // Close on Escape Key
+  const toggleLiveInventory = () => {
+    const next = !showLiveInventory;
+    setShowLiveInventory(next);
+    try {
+      localStorage.setItem(LIVE_INVENTORY_PANEL_KEY, JSON.stringify(next));
+    } catch {}
+  };
+
+  // Close on Escape Key (only when visible / not minimized; if quick-editing, back to Add mode first)
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && isOpen) {
+      if (e.key === 'Escape' && isOpen && !isMinimized) {
         e.preventDefault();
-        onClose();
+        if (quickEditProduct) {
+          handleCancelQuickEdit();
+        } else {
+          onClose();
+        }
       }
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [isOpen, onClose]);
+  }, [isOpen, isMinimized, quickEditProduct, onClose]);
+
+  // Fetch Live Inventory list inside modal
+  useEffect(() => {
+    if (!isOpen || product || !showLiveInventory) return;
+    let cancelled = false;
+    const timer = setTimeout(async () => {
+      setLiveInventoryLoading(true);
+      try {
+        let url = `/inventory?page=1&page_size=40&sort_by=id&sort_order=desc`;
+        if (liveInventorySearch.trim()) {
+          url += `&search=${encodeURIComponent(liveInventorySearch.trim())}`;
+        }
+        if (liveInventoryCategoryId) {
+          url += `&category_id=${liveInventoryCategoryId}`;
+        }
+        const res = await api.get(url);
+        if (!cancelled && res.data) {
+          setLiveInventoryItems(res.data.items || []);
+          setLiveInventoryTotal(res.data.total || 0);
+        }
+      } catch (err) {
+        console.error('Live inventory lookup failed:', err);
+      } finally {
+        if (!cancelled) setLiveInventoryLoading(false);
+      }
+    }, 180);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [isOpen, product, showLiveInventory, liveInventorySearch, liveInventoryCategoryId, liveInventoryRefreshTick]);
+
+  // Auto-check similar products as user types Product Name in Add mode
+  useEffect(() => {
+    if (!isOpen || activeEditProduct || isMinimized) {
+      setSimilarProducts([]);
+      return;
+    }
+    const q = formData.name.trim();
+    if (q.length < 3) {
+      setSimilarProducts([]);
+      return;
+    }
+    let cancelled = false;
+    const timer = setTimeout(async () => {
+      setSimilarLoading(true);
+      try {
+        const res = await api.get(`/inventory/search?q=${encodeURIComponent(q)}&limit=6`);
+        if (!cancelled) {
+          setSimilarProducts(Array.isArray(res.data) ? res.data : []);
+        }
+      } catch {
+        if (!cancelled) setSimilarProducts([]);
+      } finally {
+        if (!cancelled) setSimilarLoading(false);
+      }
+    }, 250);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [formData.name, isOpen, activeEditProduct, isMinimized]);
 
   useEffect(() => {
     fetchVendors();
@@ -240,60 +412,119 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
     }
   };
 
+  const populateFormFromProduct = (target: Product, preserveAddLocks: boolean) => {
+    const parsedExisting = parseProductStyleCode(target.name, target.fabric);
+    setFormData({
+      name: parsedExisting.baseName,
+      barcode: target.barcode,
+      sku: target.sku || '',
+      purchase_price: target.purchase_price,
+      transportation_cost: target.transportation_cost || 0,
+      selling_price: target.selling_price,
+      mrp: target.mrp || target.selling_price || 0,
+      stock_quantity: target.stock_quantity,
+      category_id: target.category_id,
+      subcategory_id: target.subcategory_id,
+      color: target.color || '',
+      is_speed_dial: target.is_speed_dial,
+      speed_dial_code: target.speed_dial_code || '',
+      speed_dial_color: target.speed_dial_color || '#EC4899',
+      min_stock_alert: target.min_stock_alert,
+      vendor_code: target.vendor_code || '',
+      season: FESTIVAL_PRESETS.includes(target.season || '') ? (target.season || 'All-Season') : 'Custom',
+      custom_season: FESTIVAL_PRESETS.includes(target.season || '') ? '' : (target.season || ''),
+      fabric: parsedExisting.styleCode || '',
+      brand: target.brand || '',
+      gender: target.gender || 'Unisex',
+      age_group: target.age_group || '',
+      gst_percent: target.gst_percent || 0,
+      cgst_percent: target.cgst_percent !== undefined ? target.cgst_percent : ((target.gst_percent || 0) / 2),
+      sgst_percent: target.sgst_percent !== undefined ? target.sgst_percent : ((target.gst_percent || 0) / 2),
+      margin_percent: target.margin_percent,
+      price_change_reason: 'Price Update'
+    });
+    const cleanProdSize = target.size && target.size.toLowerCase() !== 'standard' ? target.size : '';
+    setSelectedSizes(cleanProdSize ? [cleanProdSize] : []);
+    setSetVariants(cleanProdSize ? [{
+      id: `edit_${target.id}`,
+      size: cleanProdSize,
+      color: target.color || '',
+      quantity: target.stock_quantity || 1
+    }] : []);
+
+    if (!preserveAddLocks) {
+      setLockedVendorCode(target.vendor_code || '');
+      setLockedCategoryId(target.category_id);
+      setLockedSubcategoryId(target.subcategory_id);
+      setLockedMinStockAlert(target.min_stock_alert);
+      setLockedStyleCode(parsedExisting.styleCode || '');
+      setLockedTransportationCost(target.transportation_cost || 0);
+      setLockedSeason(FESTIVAL_PRESETS.includes(target.season || '') ? (target.season || 'All-Season') : 'Custom');
+      setLockedCustomSeason(FESTIVAL_PRESETS.includes(target.season || '') ? '' : (target.season || ''));
+    }
+  };
+
+  const handleStartQuickEdit = (target: Product) => {
+    if (!quickEditProduct && !product) {
+      savedAddDraftRef.current = {
+        formData: { ...formData },
+        selectedSizes: [...selectedSizes],
+        setVariants: [...setVariants]
+      };
+    }
+    setQuickEditProduct(target);
+    setRestockAddQty(0);
+    setQueueRestockStickers(true);
+    setSuccessBanner(null);
+    populateFormFromProduct(target, true);
+    setTimeout(() => {
+      restockQtyInputRef.current?.focus();
+      restockQtyInputRef.current?.select();
+    }, 80);
+  };
+
+  const handleCancelQuickEdit = () => {
+    setQuickEditProduct(null);
+    setRestockAddQty(0);
+    const draft = savedAddDraftRef.current;
+    savedAddDraftRef.current = null;
+    if (draft) {
+      setFormData(draft.formData);
+      setSelectedSizes(draft.selectedSizes);
+      setSetVariants(draft.setVariants);
+    } else {
+      resetFormForNewItem();
+    }
+    setTimeout(() => {
+      nameInputRef.current?.focus();
+    }, 60);
+  };
+
   useEffect(() => {
     if (!isOpen) {
       setLockedTransportationCost(0);
       setSuccessBanner(null);
+      setQuickEditProduct(null);
+      setRestockAddQty(0);
+      savedAddDraftRef.current = null;
+      setSessionHighlightedIds([]);
     }
   }, [isOpen]);
 
   useEffect(() => {
+    if (isOpen && !product && externalQuickEditProduct) {
+      handleStartQuickEdit(externalQuickEditProduct);
+      onExternalQuickEditHandled?.();
+    }
+  }, [isOpen, product, externalQuickEditProduct]);
+
+  useEffect(() => {
     if (isOpen) {
+      setQuickEditProduct(null);
+      setRestockAddQty(0);
+      savedAddDraftRef.current = null;
       if (product) {
-        const parsedExisting = parseProductStyleCode(product.name, product.fabric);
-        setFormData({
-          name: parsedExisting.baseName,
-          barcode: product.barcode,
-          sku: product.sku || '',
-          purchase_price: product.purchase_price,
-          transportation_cost: product.transportation_cost || 0,
-          selling_price: product.selling_price,
-          mrp: product.mrp || product.selling_price || 0,
-          stock_quantity: product.stock_quantity,
-          category_id: product.category_id,
-          subcategory_id: product.subcategory_id,
-          color: product.color || '',
-          is_speed_dial: product.is_speed_dial,
-          speed_dial_code: product.speed_dial_code || '',
-          speed_dial_color: product.speed_dial_color || '#EC4899',
-          min_stock_alert: product.min_stock_alert,
-          vendor_code: product.vendor_code || '',
-          season: FESTIVAL_PRESETS.includes(product.season || '') ? (product.season || 'All-Season') : 'Custom',
-          custom_season: FESTIVAL_PRESETS.includes(product.season || '') ? '' : (product.season || ''),
-          fabric: parsedExisting.styleCode || '',
-          brand: product.brand || '',
-          gender: product.gender || 'Unisex',
-          age_group: product.age_group || '',
-          gst_percent: product.gst_percent || 0,
-          cgst_percent: product.cgst_percent !== undefined ? product.cgst_percent : ((product.gst_percent || 0) / 2),
-          sgst_percent: product.sgst_percent !== undefined ? product.sgst_percent : ((product.gst_percent || 0) / 2),
-          margin_percent: product.margin_percent,
-          price_change_reason: 'Price Update'
-        });
-        const cleanProdSize = product.size && product.size.toLowerCase() !== 'standard' ? product.size : '';
-        setSelectedSizes(cleanProdSize ? [cleanProdSize] : []);
-        setSetVariants(cleanProdSize ? [{
-          id: `edit_${product.id}`,
-          size: cleanProdSize,
-          color: product.color || '',
-          quantity: product.stock_quantity || 1
-        }] : []);
-        setLockedVendorCode(product.vendor_code || '');
-        setLockedCategoryId(product.category_id);
-        setLockedSubcategoryId(product.subcategory_id);
-        setLockedMinStockAlert(product.min_stock_alert);
-        setLockedStyleCode(parsedExisting.styleCode || '');
-        setLockedTransportationCost(product.transportation_cost || 0);
+        populateFormFromProduct(product, false);
       } else {
         resetFormForNewItem();
       }
@@ -326,11 +557,19 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
     return null;
   };
 
-  const resetFormForNewItem = (nextMinAlert?: number, nextStyleCode?: string, nextTransport?: number) => {
+  const resetFormForNewItem = (
+    nextMinAlert?: number,
+    nextStyleCode?: string,
+    nextTransport?: number,
+    nextSeason?: string,
+    nextCustomSeason?: string
+  ) => {
     const timestamp = Date.now().toString();
     const effectiveMinAlert = nextMinAlert !== undefined ? nextMinAlert : lockedMinStockAlert;
     const effectiveStyleCode = nextStyleCode !== undefined ? nextStyleCode : lockedStyleCode;
     const effectiveTransport = nextTransport !== undefined ? nextTransport : lockedTransportationCost;
+    const effectiveSeason = nextSeason !== undefined ? nextSeason : lockedSeason;
+    const effectiveCustomSeason = nextCustomSeason !== undefined ? nextCustomSeason : lockedCustomSeason;
     setFormData({
       name: '',
       barcode: generateFallbackBarcode(),
@@ -348,8 +587,8 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
       speed_dial_color: '#EC4899',
       min_stock_alert: isMinStockLocked ? effectiveMinAlert : 3,
       vendor_code: isVendorLocked ? lockedVendorCode : '',
-      season: 'All-Season',
-      custom_season: '',
+      season: isSeasonLocked ? effectiveSeason : 'All-Season',
+      custom_season: isSeasonLocked ? effectiveCustomSeason : '',
       fabric: isStyleCodeLocked ? effectiveStyleCode : '',
       brand: '',
       gender: 'Unisex',
@@ -448,6 +687,22 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
     const cleanSz = (sz.toLowerCase() === 'free size' || sz.toLowerCase() === 'freesize') ? 'F SZ' : sz;
     const isCurrentlySelected = selectedSizes.includes(cleanSz);
 
+    if (activeEditProduct) {
+      if (isCurrentlySelected) {
+        setSelectedSizes([]);
+        setSetVariants([]);
+      } else {
+        setSelectedSizes([cleanSz]);
+        setSetVariants([{
+          id: `${cleanSz}_${Date.now()}`,
+          size: cleanSz,
+          color: formData.color || '',
+          quantity: formData.stock_quantity || 1
+        }]);
+      }
+      return;
+    }
+
     if (isCurrentlySelected) {
       setSelectedSizes(prev => prev.filter(s => s !== cleanSz));
       setSetVariants(prev => prev.filter(v => v.size !== cleanSz));
@@ -476,7 +731,15 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
       } else if (clean.toLowerCase() === 'standard' || clean.toLowerCase() === 'no size' || clean.toLowerCase() === 'none') {
         clean = '';
       }
-      if (clean && !selectedSizes.includes(clean)) {
+      if (clean && activeEditProduct) {
+        setSelectedSizes([clean]);
+        setSetVariants([{
+          id: `${clean}_${Date.now()}`,
+          size: clean,
+          color: formData.color || '',
+          quantity: formData.stock_quantity || 1
+        }]);
+      } else if (clean && !selectedSizes.includes(clean)) {
         setSelectedSizes(prev => (prev.includes(clean) ? prev : [...prev, clean]));
         setSetVariants(prev => {
           if (prev.some(v => v.size === clean)) return prev;
@@ -538,7 +801,7 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
     }
     const nextCodeStr = toggleStyleCodeValue(formData.fabric, clean);
     setFormData(prev => ({ ...prev, fabric: nextCodeStr }));
-    setLockedStyleCode(nextCodeStr);
+    if (!activeEditProduct) setLockedStyleCode(nextCodeStr);
     setCustomStyleInput('');
   };
 
@@ -553,7 +816,7 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
     if (currentCodes.includes(codeToRemove)) {
       const nextCodeStr = toggleStyleCodeValue(formData.fabric, codeToRemove);
       setFormData(prev => ({ ...prev, fabric: nextCodeStr }));
-      setLockedStyleCode(nextCodeStr);
+      if (!activeEditProduct) setLockedStyleCode(nextCodeStr);
     }
   };
 
@@ -579,10 +842,66 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
       : formData.season;
 
     try {
-      if (product) {
+      if (quickEditProduct) {
+        const effectiveMrp =
+          formData.mrp === quickEditProduct.selling_price || !formData.mrp
+            ? formData.selling_price
+            : formData.mrp;
+        const addQty = Math.max(0, Math.floor(restockAddQty || 0));
+        const restockPayload = {
+          ...formData,
+          mrp: effectiveMrp,
+          size: selectedSizes[0] || '',
+          season: finalSeason,
+          speed_dial_code: formData.speed_dial_code.trim() || null,
+          is_speed_dial: !!formData.speed_dial_code.trim(),
+          vendor_code: formData.vendor_code || undefined,
+          add_stock_qty: addQty,
+          restock_reason: addQty > 0 ? `Quick Restock (+${addQty} pcs)` : 'Quick Inventory Update'
+        };
+        const res = await api.post(`/inventory/${quickEditProduct.id}/restock`, restockPayload);
+        const updated: Product = res.data;
+
+        if (addQty > 0 && isBarcodeQueueEnabled && queueRestockStickers) {
+          const newStickerItem: FormBarcodeQueueItem = {
+            uid: `${updated.id}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+            productId: updated.id,
+            name: updated.name || formData.name.trim(),
+            barcode: updated.barcode || formData.barcode.trim(),
+            size: updated.size || selectedSizes[0] || undefined,
+            color: updated.color || formData.color || undefined,
+            styleCode: updated.fabric || formData.fabric || undefined,
+            mrp: updated.mrp || updated.selling_price || formData.selling_price,
+            copies: addQty
+          };
+          setBarcodeQueue(prev => [...prev, newStickerItem]);
+        }
+
+        setSessionHighlightedIds(prev => [updated.id, ...prev.filter(id => id !== updated.id)]);
+        setLiveInventoryRefreshTick(t => t + 1);
+        onSaveSuccess();
+
+        const avcoDisplay = Number(updated.average_landed_cost ?? ((updated.purchase_price || 0) + (updated.transportation_cost || 0))).toFixed(2);
+        const qtyMsg = addQty > 0
+          ? ` (+${addQty} → Stock: ${updated.stock_quantity} pcs, AVCO: ₹${avcoDisplay})${isBarcodeQueueEnabled && queueRestockStickers ? ` • Queued ${addQty} stickers →` : ''}`
+          : ` (Stock: ${updated.stock_quantity} pcs)`;
+
+        setSuccessBanner(`✓ Updated "${updated.name}"${qtyMsg} — Ready for next new item!`);
+        setQuickEditProduct(null);
+        setRestockAddQty(0);
+        savedAddDraftRef.current = null;
+        resetFormForNewItem();
+        requestAnimationFrame(() => nameInputRef.current?.focus());
+        setTimeout(() => nameInputRef.current?.focus(), 60);
+      } else if (product) {
+        const effectiveMrp =
+          formData.mrp === product.selling_price || !formData.mrp
+            ? formData.selling_price
+            : formData.mrp;
         const payload = {
           ...formData,
-          size: selectedSizes[0] || undefined,
+          mrp: effectiveMrp,
+          size: selectedSizes[0] || '',
           season: finalSeason,
           speed_dial_code: formData.speed_dial_code.trim() || null,
           is_speed_dial: !!formData.speed_dial_code.trim(),
@@ -647,6 +966,11 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
             }));
             setBarcodeQueue(prev => [...prev, ...newItems]);
           }
+          const createdIds = createdList.map(cp => cp.id).filter(Boolean);
+          if (createdIds.length > 0) {
+            setSessionHighlightedIds(prev => [...createdIds, ...prev]);
+          }
+          setLiveInventoryRefreshTick(t => t + 1);
           const variantSummaryStr = createdList.map(cp => `${cp.size || 'No Size'}${cp.color ? ` : ${cp.color}` : ''}`).join(', ');
           setSuccessBanner(`✓ Saved ${createdList.length} bunch variants (${variantSummaryStr})!${isBarcodeQueueEnabled ? ' Added to Barcode Queue →' : ' Ready for next.'}`);
         } else {
@@ -667,8 +991,13 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
             vendor_code: formData.vendor_code || undefined
           };
           const res = await api.post('/inventory', singlePayload);
+          const createdSingle: Product = res.data;
+          if (createdSingle?.id) {
+            setSessionHighlightedIds(prev => [createdSingle.id, ...prev.filter(id => id !== createdSingle.id)]);
+          }
+          setLiveInventoryRefreshTick(t => t + 1);
           if (isBarcodeQueueEnabled) {
-            const created: Product = res.data;
+            const created: Product = createdSingle;
             const newItem: FormBarcodeQueueItem = {
               uid: `${created?.id || Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
               productId: created?.id,
@@ -697,9 +1026,17 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
         if (isTransportationLocked) {
           setLockedTransportationCost(formData.transportation_cost || 0);
         }
+        setLockedSeason(formData.season);
+        setLockedCustomSeason(formData.custom_season);
 
         onSaveSuccess();
-        resetFormForNewItem(formData.min_stock_alert, formData.fabric, formData.transportation_cost);
+        resetFormForNewItem(
+          formData.min_stock_alert,
+          formData.fabric,
+          formData.transportation_cost,
+          formData.season,
+          formData.custom_season
+        );
         requestAnimationFrame(() => {
           nameInputRef.current?.focus();
         });
@@ -714,7 +1051,7 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
       alert(err.response?.data?.detail || 'Failed to save product. Check barcode/code uniqueness.');
     } finally {
       setIsSubmitting(false);
-      if (!product) {
+      if (!product && !quickEditProduct) {
         setTimeout(() => {
           nameInputRef.current?.focus();
         }, 20);
@@ -728,65 +1065,454 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
   const totalQueuedStickers = barcodeQueue.reduce((sum, item) => sum + item.copies, 0);
   const total2UpRows = Math.ceil((totalQueuedStickers + (startSlot === 'right' ? 1 : 0)) / 2);
 
-  return (
-    <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center z-50 p-3 select-none">
-      <div className={`bg-white dark:bg-slate-900 rounded-2xl shadow-2xl border border-slate-200 dark:border-slate-800 w-full ${product ? 'max-w-4xl' : 'max-w-6xl'} overflow-hidden flex flex-col max-h-[94vh] animate-in fade-in zoom-in duration-150`}>
-        {/* Compact Header */}
-        <div className="px-5 py-3 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between bg-slate-50 dark:bg-slate-800/60">
-          <div className="flex items-center gap-2.5">
-            <div className="p-1.5 rounded-lg bg-pink-50 dark:bg-pink-950/60 text-pink-600">
-              <Tag className="w-4 h-4" />
+  // Moving AVCO & Stock Preview for Quick Restock Mode
+  const quickOldStock = quickEditProduct ? (quickEditProduct.stock_quantity || 0) : 0;
+  const quickOldAvco = quickEditProduct
+    ? Number(quickEditProduct.average_landed_cost ?? ((quickEditProduct.purchase_price || 0) + (quickEditProduct.transportation_cost || 0)))
+    : 0;
+  const quickAddQty = Math.max(0, Math.floor(restockAddQty || 0));
+  const quickIncomingCost = (formData.purchase_price || 0) + (formData.transportation_cost || 0);
+  const quickNewTotalStock = quickOldStock + quickAddQty;
+  const quickPreviewAvco = quickEditProduct
+    ? (quickAddQty > 0
+        ? (quickOldStock <= 0
+            ? quickIncomingCost
+            : ((quickOldStock * quickOldAvco) + (quickAddQty * quickIncomingCost)) / quickNewTotalStock)
+        : quickOldAvco)
+    : ((formData.purchase_price || 0) + (formData.transportation_cost || 0));
+
+  // Minimized non-blocking Floating Dock ("Peek Inventory")
+  if (isMinimized) {
+    return (
+      <div className="fixed bottom-5 right-5 z-50 bg-slate-900 dark:bg-slate-800 text-white rounded-2xl shadow-2xl border border-slate-700 px-4 py-3 flex items-center gap-4 select-none animate-in fade-in slide-in-from-bottom-4 duration-150">
+        <div className="flex items-center gap-2.5">
+          <div className="p-2 rounded-xl bg-pink-600 text-white">
+            <Tag className="w-4 h-4" />
+          </div>
+          <div>
+            <div className="text-xs font-bold flex items-center gap-2">
+              <span>{quickEditProduct ? `Updating: ${quickEditProduct.name}` : 'Add Product Paused'}</span>
+              {totalQueuedStickers > 0 && (
+                <span className="px-1.5 py-0.2 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 text-[10px] font-mono">
+                  {totalQueuedStickers} stickers queued
+                </span>
+              )}
             </div>
-            <div>
-              <h2 className="text-sm font-bold text-slate-800 dark:text-white leading-tight">
-                {product ? 'Edit Product' : 'Add Kids Product'}
-              </h2>
-              <p className="text-[10.5px] text-slate-500">
-                Press <kbd className="px-1 py-0.2 bg-slate-200 dark:bg-slate-700 rounded font-mono font-bold text-[9.5px]">Esc</kbd> to close • Short Code, Category, Vendor, Transport, Sizes &amp; Low Stock stay locked for rapid entry
-              </p>
+            <div className="text-[10.5px] text-slate-400">
+              {formData.name.trim() ? `Draft: "${formData.name.trim()}" • ` : ''}Locks preserved • Click any row&apos;s Update button or Resume
             </div>
           </div>
-          <button onClick={onClose} className="p-1.5 rounded-xl text-slate-400 hover:text-slate-600 hover:bg-slate-100 dark:hover:bg-slate-800" title="Close (Esc)">
+        </div>
+        <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => onMinimizeChange?.(false)}
+            className="px-3 py-1.5 rounded-xl bg-pink-600 hover:bg-pink-500 text-white font-bold text-xs flex items-center gap-1.5 shadow-md transition-all active:scale-95"
+          >
+            <Maximize2 className="w-3.5 h-3.5" />
+            <span>Resume Form</span>
+          </button>
+          <button
+            type="button"
+            onClick={onClose}
+            className="p-1.5 rounded-xl text-slate-400 hover:text-white hover:bg-slate-700 transition-colors"
+            title="Discard & Close Add Session"
+          >
             <X className="w-4 h-4" />
           </button>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="fixed inset-0 bg-slate-900/55 backdrop-blur-xs flex items-center justify-center z-50 p-2 sm:p-3 select-none">
+      <div className={`bg-white dark:bg-slate-900 rounded-2xl shadow-2xl border border-slate-200 dark:border-slate-800 w-full ${product ? 'max-w-4xl' : (showLiveInventory ? 'max-w-[97vw] xl:max-w-[1400px]' : 'max-w-6xl')} overflow-hidden flex flex-col max-h-[94vh] animate-in fade-in zoom-in duration-150`}>
+        {/* Clean, Minimal Header */}
+        <div className={`px-4 py-2.5 border-b flex items-center justify-between gap-3 ${
+          quickEditProduct
+            ? 'bg-indigo-50/80 dark:bg-indigo-950/40 border-indigo-200 dark:border-indigo-900'
+            : 'bg-slate-50/90 dark:bg-slate-800/60 border-slate-200 dark:border-slate-800'
+        }`}>
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div className={`p-1.5 rounded-lg shrink-0 ${
+              quickEditProduct
+                ? 'bg-indigo-600 text-white'
+                : 'bg-pink-50 dark:bg-pink-950/60 text-pink-600'
+            }`}>
+              {quickEditProduct ? <Edit3 className="w-4 h-4" /> : <Tag className="w-4 h-4" />}
+            </div>
+            <div className="flex items-center gap-2 min-w-0 flex-wrap">
+              <h2 className="text-sm font-bold text-slate-800 dark:text-white leading-tight truncate">
+                {product
+                  ? 'Edit Product'
+                  : quickEditProduct
+                  ? `Update / Restock: ${formatDisplayName(quickEditProduct.name)}`
+                  : 'Add Kids Product'}
+              </h2>
+              {quickEditProduct ? (
+                <button
+                  type="button"
+                  tabIndex={-1}
+                  onClick={handleCancelQuickEdit}
+                  className="px-2 py-0.5 rounded-lg bg-white dark:bg-slate-800 border border-indigo-300 dark:border-indigo-700 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-100 font-bold text-[11px] flex items-center gap-1 transition-colors"
+                >
+                  <ArrowLeft className="w-3 h-3" />
+                  <span>Back to Add New</span>
+                </button>
+              ) : !product ? (
+                <span className="hidden sm:inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-slate-200/70 dark:bg-slate-700/70 text-[10px] font-semibold text-slate-600 dark:text-slate-300">
+                  <Lock className="w-2.5 h-2.5 text-rose-500" />
+                  <span>Locks active</span>
+                </span>
+              ) : null}
+            </div>
+          </div>
+
+          <div className="flex items-center gap-1.5 shrink-0">
+            {!product && (
+              <>
+                <button
+                  type="button"
+                  tabIndex={-1}
+                  onClick={toggleLiveInventory}
+                  className={`px-2.5 py-1 rounded-lg text-[11px] font-bold flex items-center gap-1.5 border transition-colors ${
+                    showLiveInventory
+                      ? 'bg-indigo-600 text-white border-indigo-600'
+                      : 'bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-slate-300 dark:border-slate-700 hover:border-indigo-400'
+                  }`}
+                  title="Show or hide Live Inventory panel"
+                >
+                  <Search className="w-3.5 h-3.5" />
+                  <span>Inventory</span>
+                  {!showLiveInventory && similarProducts.length > 0 && (
+                    <span className="px-1.5 py-0.2 rounded-full bg-amber-400 text-slate-900 text-[9.5px] font-black">
+                      {similarProducts.length}
+                    </span>
+                  )}
+                </button>
+
+                {onMinimizeChange && (
+                  <button
+                    type="button"
+                    tabIndex={-1}
+                    onClick={() => onMinimizeChange(true)}
+                    className="px-2.5 py-1 rounded-lg bg-white hover:bg-amber-50 dark:bg-slate-800 dark:hover:bg-amber-950/50 text-slate-700 dark:text-slate-200 border border-slate-300 dark:border-slate-700 hover:border-amber-400 text-[11px] font-bold flex items-center gap-1.5 transition-colors"
+                    title="Minimize temporarily to view full Inventory page without losing your session"
+                  >
+                    <Eye className="w-3.5 h-3.5 text-amber-600" />
+                    <span>Peek Table</span>
+                  </button>
+                )}
+              </>
+            )}
+
+            <button
+              type="button"
+              tabIndex={-1}
+              onClick={onClose}
+              className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-200/60 dark:hover:bg-slate-800 transition-colors"
+              title="Close (Esc)"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
         </div>
 
         {/* Continuous Success Banner */}
         {successBanner && (
-          <div className="py-2 px-5 bg-emerald-50 text-emerald-800 border-b border-emerald-200 text-xs font-bold flex items-center justify-between animate-in fade-in">
+          <div className="py-1.5 px-4 bg-emerald-50 dark:bg-emerald-950/50 text-emerald-800 dark:text-emerald-200 border-b border-emerald-200 dark:border-emerald-900 text-xs font-semibold flex items-center justify-between animate-in fade-in">
             <span className="flex items-center gap-1.5">
-              <Check className="w-4 h-4 text-emerald-600" />
-              {successBanner}
+              <Check className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+              <span>{successBanner}</span>
             </span>
-            <button onClick={() => setSuccessBanner(null)} className="text-emerald-600 hover:text-emerald-900 font-normal text-xs">
+            <button
+              type="button"
+              tabIndex={-1}
+              onClick={() => setSuccessBanner(null)}
+              className="text-emerald-600 hover:text-emerald-900 dark:hover:text-emerald-100 text-[11px] font-bold ml-3"
+            >
               Dismiss
             </button>
           </div>
         )}
 
-        {/* Main Body: Left Form + Right Barcode Print Queue Panel */}
+        {/* Main 3-Pane Body */}
         <div className="flex flex-1 min-h-0 overflow-hidden">
-          {/* Left Column: Clean, Compact Form Body */}
+          {/* LEFT PANE: Clean Live Inventory Lookup */}
+          {!product && showLiveInventory && (
+            <div className="w-[275px] xl:w-[295px] shrink-0 border-r border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-900/50 flex flex-col min-h-0">
+              <div className="shrink-0 p-2.5 border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-800/70 space-y-2">
+                <div className="flex items-center justify-between">
+                  <div className="flex items-center gap-1.5">
+                    <Package className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400" />
+                    <span className="font-bold text-xs text-slate-800 dark:text-white">Live Inventory</span>
+                    <span className="text-[10px] px-1.5 py-0.2 rounded-full bg-slate-100 dark:bg-slate-700 text-slate-600 dark:text-slate-300 font-mono font-bold">
+                      {liveInventoryTotal}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    tabIndex={-1}
+                    onClick={() => setLiveInventoryRefreshTick(t => t + 1)}
+                    className="p-1 text-slate-400 hover:text-indigo-600 rounded-md hover:bg-slate-100 dark:hover:bg-slate-700 transition-colors"
+                    title="Refresh Inventory"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${liveInventoryLoading ? 'animate-spin text-indigo-500' : ''}`} />
+                  </button>
+                </div>
+
+                <div className="relative">
+                  <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="text"
+                    tabIndex={-1}
+                    value={liveInventorySearch}
+                    onChange={(e) => setLiveInventorySearch(e.target.value)}
+                    placeholder="Search all stock (name, size, code)..."
+                    className="w-full pl-7 pr-7 py-1 text-[11px] bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg focus:border-indigo-500 focus:outline-none"
+                  />
+                  {liveInventorySearch && (
+                    <button
+                      type="button"
+                      tabIndex={-1}
+                      onClick={() => setLiveInventorySearch('')}
+                      className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600"
+                    >
+                      <X className="w-3 h-3" />
+                    </button>
+                  )}
+                </div>
+
+                <select
+                  tabIndex={-1}
+                  value={liveInventoryCategoryId || ''}
+                  onChange={(e) => setLiveInventoryCategoryId(parseInt(e.target.value, 10) || undefined)}
+                  className="w-full px-2 py-1 text-[11px] font-medium bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg focus:outline-none"
+                >
+                  <option value="">All Categories (Newest First)</option>
+                  {categories.map(c => (
+                    <option key={c.id} value={c.id}>{c.name}</option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="flex-1 min-h-0 overflow-y-auto p-2 space-y-2">
+                {/* VERY TOP: Automatic Similar Products Matched While Typing */}
+                {!activeEditProduct && formData.name.trim().length >= 3 && (similarLoading || similarProducts.length > 0) && (
+                  <div className="p-2 rounded-xl border border-amber-300 dark:border-amber-800 bg-amber-50/80 dark:bg-amber-950/30 space-y-1.5">
+                    <div className="flex items-center justify-between text-[10.5px] font-bold text-amber-800 dark:text-amber-300">
+                      <span className="flex items-center gap-1">
+                        <Sparkles className="w-3 h-3 text-amber-600 shrink-0" />
+                        <span>{similarLoading ? 'Checking similar...' : `Similar in Stock (${similarProducts.length})`}</span>
+                      </span>
+                    </div>
+
+                    {similarProducts.map((sim) => {
+                      const sameSize = selectedSizes.length === 1 && sim.size && sim.size.toLowerCase() === selectedSizes[0].toLowerCase();
+                      const sameColor = formData.color.trim() && sim.color && sim.color.toLowerCase() === formData.color.trim().toLowerCase();
+                      return (
+                        <div
+                          key={`sim_${sim.id}`}
+                          className={`p-1.5 rounded-lg bg-white dark:bg-slate-900 border space-y-1 transition-all ${
+                            sameSize || sameColor
+                              ? 'border-amber-400 dark:border-amber-600 ring-1 ring-amber-300/60'
+                              : 'border-amber-200 dark:border-slate-700'
+                          }`}
+                        >
+                          <div className="flex items-start justify-between gap-1">
+                            <span className="font-bold text-[11px] text-slate-800 dark:text-white truncate" title={sim.name}>
+                              {formatDisplayName(sim.name)}
+                            </span>
+                            <span className="px-1.5 py-0.2 rounded bg-emerald-50 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300 font-mono font-bold text-[9.5px] shrink-0">
+                              {sim.stock_quantity} pcs
+                            </span>
+                          </div>
+                          <div className="flex items-center justify-between gap-1">
+                            <div className="flex items-center gap-1 flex-wrap text-[9.5px]">
+                              {sim.is_speed_dial && sim.speed_dial_code && (
+                                <span className="px-1 py-0.2 rounded bg-amber-100 text-amber-900 border border-amber-300 font-mono font-black">
+                                  ⚡{sim.speed_dial_code}
+                                </span>
+                              )}
+                              {sim.size && (
+                                <span className="px-1 rounded bg-slate-100 dark:bg-slate-800 font-mono font-bold text-slate-700 dark:text-slate-300">
+                                  {sim.size}
+                                </span>
+                              )}
+                              {sim.color && (
+                                <span className="px-1 rounded bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300">
+                                  {sim.color}
+                                </span>
+                              )}
+                              <span className="font-mono font-bold text-pink-600 dark:text-pink-400">
+                                ₹{sim.selling_price}
+                              </span>
+                            </div>
+                            <div className="flex items-center gap-1 shrink-0">
+                              <button
+                                type="button"
+                                tabIndex={-1}
+                                onClick={() => handleAddExistingToBarcodeQueue(sim)}
+                                className={`p-1 rounded border transition-colors flex items-center justify-center ${
+                                  addedBarcodeToastId === sim.id
+                                    ? 'bg-emerald-600 text-white border-emerald-600'
+                                    : 'bg-pink-50 hover:bg-pink-600 text-pink-700 hover:text-white dark:bg-pink-950/60 dark:text-pink-300 dark:hover:bg-pink-600 border-pink-200 dark:border-pink-800'
+                                }`}
+                                title="Add sticker to Barcode Print Queue (click again for +1)"
+                              >
+                                {addedBarcodeToastId === sim.id ? <Check className="w-3 h-3" /> : <Barcode className="w-3 h-3" />}
+                              </button>
+                              <button
+                                type="button"
+                                tabIndex={-1}
+                                onClick={() => handleStartQuickEdit(sim)}
+                                className="px-2 py-0.5 rounded bg-indigo-600 hover:bg-indigo-500 text-white font-bold text-[9.5px]"
+                              >
+                                Update
+                              </button>
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+
+                {/* Main Live Inventory List (Top 40 newest / search results) */}
+                {liveInventoryLoading && liveInventoryItems.length === 0 ? (
+                  <div className="text-center py-8 text-xs text-slate-400">Loading...</div>
+                ) : liveInventoryItems.length === 0 ? (
+                  <div className="text-center py-8 px-3 text-xs text-slate-400">No products found.</div>
+                ) : (
+                  liveInventoryItems.map((item) => {
+                    const isEditingThis = quickEditProduct?.id === item.id;
+                    const isSessionFresh = sessionHighlightedIds.includes(item.id);
+                    const isLow = item.stock_quantity <= item.min_stock_alert;
+                    return (
+                      <div
+                        key={item.id}
+                        className={`p-2 rounded-xl border transition-all space-y-1.5 ${
+                          isEditingThis
+                            ? 'bg-indigo-50/90 dark:bg-indigo-950/60 border-indigo-500 ring-1 ring-indigo-500'
+                            : isSessionFresh
+                            ? 'bg-emerald-50/60 dark:bg-emerald-950/25 border-emerald-300 dark:border-emerald-800 hover:border-indigo-400'
+                            : 'bg-white dark:bg-slate-800 border-slate-200/90 dark:border-slate-700 hover:border-indigo-400'
+                        }`}
+                      >
+                        <div className="flex items-start justify-between gap-1.5">
+                          <div className="min-w-0 flex-1">
+                            <div className="flex items-center gap-1">
+                              {isSessionFresh && (
+                                <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 shrink-0" title="Saved in this session" />
+                              )}
+                              <span className="font-bold text-[11.5px] text-slate-800 dark:text-white truncate" title={`${item.name} (${item.barcode})`}>
+                                {formatDisplayName(item.name)}
+                              </span>
+                            </div>
+                            <div className="text-[10px] font-mono text-slate-400 flex items-center gap-1 truncate">
+                              <span>{item.barcode}</span>
+                              {item.vendor_code && <span>• {item.vendor_code}</span>}
+                            </div>
+                          </div>
+
+                          <span
+                            className={`px-1.5 py-0.5 rounded-md font-mono font-bold text-[10px] shrink-0 ${
+                              isLow
+                                ? 'bg-rose-50 text-rose-700 dark:bg-rose-950 dark:text-rose-300'
+                                : 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-300'
+                            }`}
+                          >
+                            {item.stock_quantity} pcs
+                          </span>
+                        </div>
+
+                        <div className="flex items-center justify-between gap-1 pt-1 border-t border-slate-100 dark:border-slate-700/60">
+                          <div className="flex items-center gap-1 flex-wrap text-[10px]">
+                            {item.is_speed_dial && item.speed_dial_code && (
+                              <span
+                                className="px-1 py-0.2 rounded bg-amber-100 text-amber-900 border border-amber-300 font-mono font-black"
+                                title="Speed Dial Code"
+                              >
+                                ⚡{item.speed_dial_code}
+                              </span>
+                            )}
+                            {item.size && (
+                              <span className="px-1 py-0.2 rounded bg-slate-100 dark:bg-slate-700 text-slate-700 dark:text-slate-200 font-mono font-bold">
+                                {item.size}
+                              </span>
+                            )}
+                            {item.color && (
+                              <span className="px-1 py-0.2 rounded bg-slate-100 dark:bg-slate-700 text-slate-600 dark:text-slate-300 font-medium">
+                                {item.color}
+                              </span>
+                            )}
+                            <span className="font-mono text-slate-400">₹{item.purchase_price}</span>
+                            <span className="font-mono font-bold text-pink-600 dark:text-pink-400">₹{item.selling_price}</span>
+                          </div>
+
+                          <div className="flex items-center gap-1 shrink-0">
+                            <button
+                              type="button"
+                              tabIndex={-1}
+                              onClick={() => handleAddExistingToBarcodeQueue(item)}
+                              className={`p-1 rounded-md border transition-colors flex items-center justify-center ${
+                                addedBarcodeToastId === item.id
+                                  ? 'bg-emerald-600 text-white border-emerald-600'
+                                  : 'bg-pink-50 hover:bg-pink-600 text-pink-700 hover:text-white dark:bg-pink-950/50 dark:text-pink-300 dark:hover:bg-pink-600 border-pink-200 dark:border-pink-800'
+                              }`}
+                              title="Add 1 sticker to Barcode Print Queue (click again for +1)"
+                            >
+                              {addedBarcodeToastId === item.id ? <Check className="w-3.5 h-3.5" /> : <Barcode className="w-3.5 h-3.5" />}
+                            </button>
+                            <button
+                              type="button"
+                              tabIndex={-1}
+                              onClick={() => handleStartQuickEdit(item)}
+                              className={`px-2 py-0.5 rounded-md text-[10px] font-bold transition-colors ${
+                                isEditingThis
+                                  ? 'bg-indigo-600 text-white'
+                                  : 'bg-slate-100 hover:bg-indigo-600 text-slate-700 hover:text-white dark:bg-slate-700 dark:text-slate-200 dark:hover:bg-indigo-600'
+                              }`}
+                            >
+                              {isEditingThis ? 'Editing' : 'Update'}
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })
+                )}
+              </div>
+
+              <div className="shrink-0 px-3 py-1.5 border-t border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-800/70 text-[10px] text-slate-400 flex items-center justify-between">
+                <span>Showing {liveInventoryItems.length} of {liveInventoryTotal}</span>
+                <span>Newest first</span>
+              </div>
+            </div>
+          )}
+
+          {/* CENTER PANE: Clean, Properly Aligned Form */}
           <form onSubmit={handleSubmit} className="flex flex-col flex-1 min-h-0 min-w-0">
-            <div className="p-4 overflow-y-auto flex-1 space-y-3 text-xs">
-              
-              {/* SECTION 1: Product Name + Short Codes (1 or 2 codes + Custom) & Barcode */}
-              <div className="p-3 rounded-xl bg-slate-50/70 dark:bg-slate-800/40 border border-slate-200/80 dark:border-slate-800 space-y-2">
-                <div className="grid grid-cols-12 gap-3">
+            <div className="p-3.5 overflow-y-auto flex-1 space-y-2.5 text-xs">
+
+              {/* SECTION 1: Name, Barcode & Short Code */}
+              <div className="p-3 rounded-xl bg-slate-50/70 dark:bg-slate-800/40 border border-slate-200/80 dark:border-slate-800 space-y-2.5">
+                <div className="grid grid-cols-12 gap-3 items-start">
                   <div className="col-span-8">
-                    <div className="flex items-center justify-between mb-1">
-                      <label className="font-bold text-slate-700 dark:text-slate-300">
+                    <div className="h-5 flex items-center justify-between mb-1">
+                      <label className="font-bold text-slate-700 dark:text-slate-200">
                         Product Name *
                       </label>
                       {(formData.name.trim() || parsedName.styleCode) && (
-                        <div className="text-[11px] bg-white dark:bg-slate-900 px-2 py-0.5 rounded-md border border-slate-200 dark:border-slate-700 flex items-center gap-1.5 shadow-2xs">
-                          <span className="text-slate-400 text-[10px]">Sticker 2nd Line:</span>
-                          <span className="font-medium text-slate-800 dark:text-slate-200">
+                        <div className="text-[10.5px] bg-white dark:bg-slate-900 px-2 py-0.2 rounded border border-slate-200 dark:border-slate-700 flex items-center gap-1 max-w-[260px] truncate">
+                          <span className="text-slate-400">Tag:</span>
+                          <span className="font-medium text-slate-700 dark:text-slate-200 truncate">
                             {[
                               formatSizeAndColor(selectedSizes[0], formData.color),
                               parsedName.styleCode || '',
                               formatStickerRate(formData.mrp || formData.selling_price || 0)
-                            ].filter(Boolean).join('  |  ')}
+                            ].filter(Boolean).join(' | ')}
                           </span>
                         </div>
                       )}
@@ -796,26 +1522,17 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
                       type="text"
                       value={formData.name}
                       onChange={(e) => setFormData({ ...formData, name: capitalizeFirstWord(e.target.value) })}
-                      placeholder="e.g. Dress, Dress for some kids at 1yr"
-                      className="w-full px-3 py-1.5 text-sm bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 focus:border-pink-600 rounded-lg focus:outline-none font-semibold text-slate-900 dark:text-white"
+                      placeholder="e.g. Cotton Kids Frock"
+                      className="w-full h-8 px-3 text-sm bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 focus:border-pink-500 rounded-lg focus:outline-none font-semibold text-slate-900 dark:text-white"
                       required
                     />
                   </div>
 
                   <div className="col-span-4">
-                    <div className="flex items-center justify-between mb-1">
-                      <label className="font-bold text-slate-700 dark:text-slate-300">
-                        Barcode <span className="text-[10px] font-normal text-slate-400">(Click to select)</span>
+                    <div className="h-5 flex items-center justify-between mb-1">
+                      <label className="font-bold text-slate-700 dark:text-slate-200">
+                        Barcode *
                       </label>
-                      <button
-                        type="button"
-                        onClick={handleRegenerateBarcode}
-                        className="text-[10.5px] text-pink-600 hover:text-pink-700 dark:text-pink-400 font-bold flex items-center gap-1 hover:underline"
-                        title="Generate next 12-digit barcode (890 + YYMMDD + SSS)"
-                      >
-                        <RefreshCw className="w-3 h-3" />
-                        <span>Regenerate</span>
-                      </button>
                     </div>
                     <div className="relative">
                       <input
@@ -824,15 +1541,16 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
                         onFocus={(e) => e.currentTarget.select()}
                         onClick={(e) => e.currentTarget.select()}
                         onChange={(e) => setFormData({ ...formData, barcode: e.target.value })}
-                        className="w-full px-3 py-1.5 text-xs font-mono font-bold bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 focus:border-pink-600 rounded-lg focus:outline-none pr-8"
+                        className="w-full h-8 px-2.5 pr-8 text-xs font-mono font-bold bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 focus:border-pink-500 rounded-lg focus:outline-none"
                         placeholder="e.g. 890261127001"
                         required
                       />
                       <button
                         type="button"
+                        tabIndex={-1}
                         onClick={handleRegenerateBarcode}
                         className="absolute right-1.5 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-pink-600 rounded transition-colors"
-                        title="Regenerate Barcode"
+                        title="Generate next 12-digit barcode"
                       >
                         <RefreshCw className="w-3.5 h-3.5" />
                       </button>
@@ -840,731 +1558,813 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
                   </div>
                 </div>
 
-              {/* Short Codes Bar: F/S, H/S, C/S, R/N, FNY + Custom Code (Pick 1 or 2) */}
-              <div className="flex flex-wrap items-center justify-between gap-1.5 pt-1 border-t border-slate-200/60 dark:border-slate-700/60">
-                <div className="flex flex-wrap items-center gap-1">
-                  <span className="text-[10px] font-bold text-slate-500 mr-0.5 flex items-center gap-1">
-                    <span>Short Code <span className="text-slate-400 font-normal">(Pick 1 or 2):</span></span>
-                    {!product && (
+                {/* Short Codes Bar */}
+                <div className="pt-2 border-t border-slate-200/70 dark:border-slate-700/60">
+                  <div className="flex flex-wrap items-center gap-1">
+                    <div className="flex items-center gap-1 mr-1">
+                      <span className="text-[11px] font-bold text-slate-600 dark:text-slate-300">Short Code</span>
+                      {!activeEditProduct && (
+                        <LockToggleButton
+                          locked={isStyleCodeLocked}
+                          onToggle={() => setIsStyleCodeLocked(!isStyleCodeLocked)}
+                          title="Short Code Lock"
+                        />
+                      )}
+                    </div>
+
+                    {GARMENT_STYLE_OPTIONS.map((opt) => {
+                      const isActive = parsedName.styleCodes.includes(opt.code);
+                      const orderIdx = parsedName.styleCodes.indexOf(opt.code);
+                      return (
+                        <button
+                          key={opt.code}
+                          type="button"
+                          tabIndex={-1}
+                          onClick={() => {
+                            const nextCodeStr = toggleStyleCodeValue(formData.fabric, opt.code);
+                            setFormData({ ...formData, fabric: nextCodeStr });
+                            if (!activeEditProduct) setLockedStyleCode(nextCodeStr);
+                          }}
+                          className={`px-2 py-0.5 rounded-md text-[11px] transition-all border flex items-center gap-1 ${
+                            isActive
+                              ? 'bg-pink-600 text-white border-pink-600 font-bold'
+                              : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:border-pink-400 font-medium'
+                          }`}
+                          title={`${opt.label} (${opt.code})`}
+                        >
+                          <span>{opt.label}</span>
+                          <span className="font-bold">({opt.code})</span>
+                          {isActive && parsedName.styleCodes.length > 1 && (
+                            <span className="text-[9px] bg-white/25 px-1 rounded">{orderIdx + 1}</span>
+                          )}
+                        </button>
+                      );
+                    })}
+
+                    {customStyleCodes.map((code) => {
+                      const isActive = parsedName.styleCodes.includes(code);
+                      return (
+                        <button
+                          key={code}
+                          type="button"
+                          tabIndex={-1}
+                          onClick={() => {
+                            const nextCodeStr = toggleStyleCodeValue(formData.fabric, code);
+                            setFormData({ ...formData, fabric: nextCodeStr });
+                            if (!activeEditProduct) setLockedStyleCode(nextCodeStr);
+                          }}
+                          className={`px-2 py-0.5 rounded-md text-[11px] transition-all border flex items-center gap-1 ${
+                            isActive
+                              ? 'bg-pink-600 text-white border-pink-600 font-bold'
+                              : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:border-pink-400 font-semibold'
+                          }`}
+                          title={`Custom Code (${code})`}
+                        >
+                          <span>{code}</span>
+                          <span
+                            onClick={(e) => handleRemoveCustomStyleCode(code, e)}
+                            className={`ml-0.5 text-[10px] hover:text-rose-300 ${isActive ? 'text-white/80' : 'text-slate-400 hover:text-rose-500'}`}
+                            title="Delete custom code"
+                          >
+                            ×
+                          </span>
+                        </button>
+                      );
+                    })}
+
+                    {parsedName.styleCodes.length > 0 && (
                       <button
                         type="button"
-                        onClick={() => setIsStyleCodeLocked(!isStyleCodeLocked)}
-                        className={`flex items-center gap-0.5 px-1.5 py-0.2 rounded text-[9.5px] font-bold transition-colors border ${
-                          isStyleCodeLocked
-                            ? 'border-rose-300 dark:border-rose-800 bg-rose-100 text-rose-700 dark:bg-rose-950/80 dark:text-rose-300'
-                            : 'border-emerald-300 dark:border-emerald-800 bg-emerald-100 text-emerald-700 dark:bg-emerald-950/80 dark:text-emerald-300'
-                        }`}
-                        title="Keep Short Code locked for continuous product entry until modal is closed"
+                        tabIndex={-1}
+                        onClick={() => {
+                          setFormData({ ...formData, fabric: '' });
+                          if (!activeEditProduct) setLockedStyleCode('');
+                        }}
+                        className="px-1.5 py-0.5 rounded text-[10.5px] font-semibold text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40"
                       >
-                        {isStyleCodeLocked ? <Lock className="w-2.5 h-2.5 text-rose-600 dark:text-rose-400" /> : <Unlock className="w-2.5 h-2.5 text-emerald-600 dark:text-emerald-400" />}
-                        <span>{isStyleCodeLocked ? 'Locked' : 'Unlock'}</span>
+                        Clear
                       </button>
                     )}
-                  </span>
 
-                  {/* Preset Short Codes */}
-                  {GARMENT_STYLE_OPTIONS.map((opt) => {
-                    const isActive = parsedName.styleCodes.includes(opt.code);
-                    const orderIdx = parsedName.styleCodes.indexOf(opt.code);
-                    return (
-                      <button
-                        key={opt.code}
-                        type="button"
-                        onClick={() => {
-                          const nextCodeStr = toggleStyleCodeValue(formData.fabric, opt.code);
-                          setFormData({ ...formData, fabric: nextCodeStr });
-                          setLockedStyleCode(nextCodeStr);
+                    <div className="inline-flex items-center gap-1 ml-0.5">
+                      <input
+                        type="text"
+                        tabIndex={-1}
+                        value={customStyleInput}
+                        onChange={(e) => setCustomStyleInput(e.target.value.toUpperCase())}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            e.preventDefault();
+                            handleAddCustomStyleCode();
+                          }
                         }}
-                        className={`px-2 py-0.5 rounded-md text-[11px] transition-all border flex items-center gap-1 ${
-                          isActive
-                            ? 'bg-pink-600 text-white border-pink-600 font-black shadow-2xs'
-                            : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:border-pink-400 font-semibold'
-                        }`}
-                        title={`${opt.label} (${opt.code}) — Click to toggle (up to 2 codes)`}
-                      >
-                        <span>{opt.label}</span>
-                        <span className="font-black">({opt.code})</span>
-                        {isActive && parsedName.styleCodes.length > 1 && (
-                          <span className="text-[9px] bg-white/25 px-1 rounded">{orderIdx + 1}</span>
-                        )}
-                      </button>
-                    );
-                  })}
-
-                  {/* Saved Custom Short Codes */}
-                  {customStyleCodes.map((code) => {
-                    const isActive = parsedName.styleCodes.includes(code);
-                    return (
+                        placeholder="Custom"
+                        maxLength={6}
+                        className="w-16 h-6 px-1.5 text-[11px] font-mono font-bold uppercase bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-md focus:border-pink-500 focus:outline-none"
+                      />
                       <button
-                        key={code}
                         type="button"
-                        onClick={() => {
-                          const nextCodeStr = toggleStyleCodeValue(formData.fabric, code);
-                          setFormData({ ...formData, fabric: nextCodeStr });
-                          setLockedStyleCode(nextCodeStr);
-                        }}
-                        className={`px-2 py-0.5 rounded-md text-[11px] transition-all border flex items-center gap-1 ${
-                          isActive
-                            ? 'bg-pink-600 text-white border-pink-600 font-black shadow-2xs'
-                            : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:border-pink-400 font-bold'
-                        }`}
-                        title={`Custom Code (${code})`}
+                        tabIndex={-1}
+                        onClick={handleAddCustomStyleCode}
+                        className="h-6 px-2 bg-slate-800 hover:bg-slate-700 text-white font-bold rounded-md text-[11px] flex items-center gap-0.5"
+                        title="Add custom short code"
                       >
-                        <span>{code}</span>
-                        <span
-                          onClick={(e) => handleRemoveCustomStyleCode(code, e)}
-                          className={`ml-0.5 text-[10px] hover:text-rose-300 ${isActive ? 'text-white/80' : 'text-slate-400 hover:text-rose-500'}`}
-                          title="Delete custom code"
-                        >
-                          ×
-                        </span>
+                        <Plus className="w-3 h-3" />
+                        <span>Code</span>
                       </button>
-                    );
-                  })}
-
-                  {parsedName.styleCodes.length > 0 && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setFormData({ ...formData, fabric: '' });
-                        setLockedStyleCode('');
-                      }}
-                      className="px-1.5 py-0.5 rounded text-[10px] font-bold text-rose-600 hover:bg-rose-50"
-                    >
-                      Clear
-                    </button>
-                  )}
-                </div>
-
-                {/* Inline Custom Short Code Input */}
-                <div className="flex items-center gap-1">
-                  <input
-                    type="text"
-                    value={customStyleInput}
-                    onChange={(e) => setCustomStyleInput(e.target.value.toUpperCase())}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter') {
-                        e.preventDefault();
-                        handleAddCustomStyleCode();
-                      }
-                    }}
-                    placeholder="Custom e.g. COT"
-                    maxLength={6}
-                    className="w-28 px-2 py-0.5 text-[11px] font-mono font-bold uppercase bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-md focus:border-pink-500 focus:outline-none"
-                  />
-                  <button
-                    type="button"
-                    onClick={handleAddCustomStyleCode}
-                    className="px-2 py-0.5 bg-slate-800 hover:bg-slate-700 text-white font-bold rounded-md text-[11px] flex items-center gap-0.5"
-                    title="Add & select custom short code"
-                  >
-                    <Plus className="w-3 h-3" />
-                    <span>Code</span>
-                  </button>
-                </div>
-              </div>
-            </div>
-
-            {/* SECTION 2: Pricing & Stock (4 Columns: Purchase, Transportation, Selling, Quantity) */}
-            <div className="grid grid-cols-4 gap-3 bg-slate-50/70 dark:bg-slate-800/40 p-2.5 rounded-xl border border-slate-200/80 dark:border-slate-800">
-              <div>
-                <label className="block font-bold text-slate-600 dark:text-slate-300 mb-1">
-                  Purchase Cost (₹)
-                </label>
-                <input
-                  type="number"
-                  value={formData.purchase_price || ''}
-                  onFocus={(e) => e.currentTarget.select()}
-                  onClick={(e) => e.currentTarget.select()}
-                  onChange={(e) => handlePriceChange(parseFloat(e.target.value) || 0, formData.transportation_cost, formData.selling_price)}
-                  placeholder="0"
-                  className="w-full px-2.5 py-1.5 font-mono font-bold bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg"
-                  min="0"
-                />
-              </div>
-
-              <div>
-                <div className="flex items-center justify-between mb-1">
-                  <label className="block font-bold text-slate-600 dark:text-slate-300">
-                    Transport / Extra (₹)
-                  </label>
-                  <button
-                    type="button"
-                    onClick={() => setIsTransportationLocked(!isTransportationLocked)}
-                    className={`flex items-center gap-1 text-[10px] px-1.5 py-0.5 rounded transition-colors border font-bold ${
-                      isTransportationLocked
-                        ? 'border-rose-300 dark:border-rose-800 bg-rose-100 text-rose-700 dark:bg-rose-950/80 dark:text-rose-300'
-                        : 'border-emerald-300 dark:border-emerald-800 bg-emerald-100 text-emerald-700 dark:bg-emerald-950/80 dark:text-emerald-300'
-                    }`}
-                    title="Keep Transport Cost locked for continuous product entry until modal is closed"
-                  >
-                    {isTransportationLocked ? <Lock className="w-2.5 h-2.5 text-rose-600 dark:text-rose-400" /> : <Unlock className="w-2.5 h-2.5 text-emerald-600 dark:text-emerald-400" />}
-                    <span>{isTransportationLocked ? 'Locked' : 'Unlock'}</span>
-                  </button>
-                </div>
-                <input
-                  type="number"
-                  value={formData.transportation_cost || ''}
-                  onFocus={(e) => e.currentTarget.select()}
-                  onClick={(e) => e.currentTarget.select()}
-                  onChange={(e) => {
-                    const val = parseFloat(e.target.value) || 0;
-                    if (isTransportationLocked) {
-                      setLockedTransportationCost(val);
-                    }
-                    handlePriceChange(formData.purchase_price, val, formData.selling_price);
-                  }}
-                  placeholder="0"
-                  className="w-full px-2.5 py-1.5 font-mono font-bold bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 focus:border-slate-500 rounded-lg focus:outline-none"
-                  min="0"
-                />
-              </div>
-
-              <div>
-                <label className="block font-bold text-slate-600 dark:text-slate-300 mb-1">
-                  Selling Price (₹) *
-                </label>
-                <input
-                  type="number"
-                  value={formData.selling_price || ''}
-                  onFocus={(e) => e.currentTarget.select()}
-                  onClick={(e) => e.currentTarget.select()}
-                  onChange={(e) => handlePriceChange(formData.purchase_price, formData.transportation_cost, parseFloat(e.target.value) || 0)}
-                  placeholder="0"
-                  className="w-full px-2.5 py-1.5 font-mono font-bold bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 focus:border-slate-500 rounded-lg focus:outline-none"
-                  required
-                  min="1"
-                />
-              </div>
-
-              <div>
-                <label className="block font-bold text-slate-600 dark:text-slate-300 mb-1">
-                  Quantity (Pcs) *
-                </label>
-                <input
-                  type="number"
-                  value={formData.stock_quantity || ''}
-                  onFocus={(e) => e.currentTarget.select()}
-                  onClick={(e) => e.currentTarget.select()}
-                  onChange={(e) => setFormData({ ...formData, stock_quantity: parseInt(e.target.value) || 1 })}
-                  placeholder="1"
-                  className="w-full px-2.5 py-1.5 font-mono font-bold bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg"
-                  min="1"
-                  required
-                />
-              </div>
-            </div>
-
-            {/* SECTION 3: Category, Subcategory, Vendor & Color (4 Columns) */}
-            <div className="grid grid-cols-4 gap-3">
-              <div>
-                <div className="flex items-center justify-between mb-1">
-                  <label className="font-bold text-slate-700 dark:text-slate-300">Category</label>
-                  <button
-                    type="button"
-                    onClick={() => setIsCategoryLocked(!isCategoryLocked)}
-                    className={`text-[9.5px] flex items-center gap-0.5 font-bold px-1.5 py-0.2 rounded transition-colors border ${
-                      isCategoryLocked
-                        ? 'border-rose-300 dark:border-rose-800 bg-rose-100 text-rose-700 dark:bg-rose-950/80 dark:text-rose-300'
-                        : 'border-emerald-300 dark:border-emerald-800 bg-emerald-100 text-emerald-700 dark:bg-emerald-950/80 dark:text-emerald-300'
-                    }`}
-                    title="Keep Category locked for continuous product entry"
-                  >
-                    {isCategoryLocked ? <Lock className="w-2.5 h-2.5 text-rose-600 dark:text-rose-400" /> : <Unlock className="w-2.5 h-2.5 text-emerald-600 dark:text-emerald-400" />}
-                    <span>{isCategoryLocked ? 'Locked' : 'Unlock'}</span>
-                  </button>
-                </div>
-                <select
-                  value={formData.category_id || ''}
-                  onChange={(e) => {
-                    const catId = parseInt(e.target.value) || undefined;
-                    const catObj = categories.find(c => c.id === catId);
-                    const subId = catObj?.subcategories[0]?.id || undefined;
-                    setFormData({
-                      ...formData,
-                      category_id: catId,
-                      subcategory_id: subId
-                    });
-                    setLockedCategoryId(catId);
-                    setLockedSubcategoryId(subId);
-                  }}
-                  className="w-full px-2.5 py-1.5 bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg font-semibold"
-                >
-                  <option value="">Select Category</option>
-                  {categories.map((c) => (
-                    <option key={c.id} value={c.id}>{c.name}</option>
-                  ))}
-                </select>
-              </div>
-
-              <div>
-                <label className="block font-bold text-slate-700 dark:text-slate-300 mb-1">
-                  Sub Category
-                </label>
-                <select
-                  value={formData.subcategory_id || ''}
-                  onChange={(e) => {
-                    const subId = parseInt(e.target.value) || undefined;
-                    setFormData({ ...formData, subcategory_id: subId });
-                    setLockedSubcategoryId(subId);
-                  }}
-                  className="w-full px-2.5 py-1.5 bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg font-semibold"
-                >
-                  <option value="">Select Subcategory</option>
-                  {subcategoriesList.map((sc) => (
-                    <option key={sc.id} value={sc.id}>{sc.name}</option>
-                  ))}
-                </select>
-              </div>
-
-              <div>
-                <div className="flex items-center justify-between mb-1">
-                  <label className="font-bold text-slate-700 dark:text-slate-300 flex items-center gap-1">
-                    <Truck className="w-3 h-3 text-pink-500" />
-                    <span>Vendor</span>
-                  </label>
-                  <button
-                    type="button"
-                    onClick={() => setIsVendorLocked(!isVendorLocked)}
-                    className={`text-[9.5px] flex items-center gap-0.5 px-1.5 py-0.2 rounded font-bold transition-colors border ${
-                      isVendorLocked
-                        ? 'border-rose-300 dark:border-rose-800 bg-rose-100 text-rose-700 dark:bg-rose-950/80 dark:text-rose-300'
-                        : 'border-emerald-300 dark:border-emerald-800 bg-emerald-100 text-emerald-700 dark:bg-emerald-950/80 dark:text-emerald-300'
-                    }`}
-                    title="Keep Vendor locked for continuous product entry"
-                  >
-                    {isVendorLocked ? <Lock className="w-2.5 h-2.5 text-rose-600 dark:text-rose-400" /> : <Unlock className="w-2.5 h-2.5 text-emerald-600 dark:text-emerald-400" />}
-                    <span>{isVendorLocked ? 'Locked' : 'Unlock'}</span>
-                  </button>
-                </div>
-                <input
-                  type="text"
-                  list="vendors-datalist"
-                  value={formData.vendor_code}
-                  onChange={(e) => {
-                    const val = e.target.value;
-                    setFormData({ ...formData, vendor_code: val });
-                    setLockedVendorCode(val);
-                  }}
-                  placeholder="e.g. VEN-001"
-                  className="w-full px-2.5 py-1.5 bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg font-mono text-xs font-semibold"
-                />
-                <datalist id="vendors-datalist">
-                  {vendors.map(v => (
-                    <option key={v.id} value={v.vendor_code || v.name}>{v.name} ({v.vendor_code || 'No code'})</option>
-                  ))}
-                </datalist>
-              </div>
-
-              <div>
-                <label className="block font-bold text-slate-700 dark:text-slate-300 mb-1">
-                  Color
-                </label>
-                <input
-                  type="text"
-                  value={formData.color}
-                  onChange={(e) => setFormData({ ...formData, color: capitalizeFirstWord(e.target.value) })}
-                  placeholder="e.g. Red, Pink, Blue"
-                  className="w-full px-2.5 py-1.5 bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg font-medium"
-                />
-              </div>
-            </div>
-
-            {/* SECTION 4: Compact Sizes Bar (with inline custom size input) */}
-            <div className="p-2.5 bg-slate-50/70 dark:bg-slate-800/40 rounded-xl border border-slate-200/80 dark:border-slate-800 space-y-1.5">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-2">
-                  <label className="font-bold text-slate-700 dark:text-slate-300">
-                    Sizes <span className="text-slate-400 font-normal">(Pick 1 or multiple variants)</span>
-                  </label>
-                  {!product && (
-                    <button
-                      type="button"
-                      onClick={() => setIsSizeLocked(!isSizeLocked)}
-                      className={`text-[9.5px] flex items-center gap-0.5 font-bold px-1.5 py-0.2 rounded transition-colors border ${
-                        isSizeLocked
-                          ? 'border-rose-300 dark:border-rose-800 bg-rose-100 text-rose-700 dark:bg-rose-950/80 dark:text-rose-300'
-                          : 'border-emerald-300 dark:border-emerald-800 bg-emerald-100 text-emerald-700 dark:bg-emerald-950/80 dark:text-emerald-300'
-                      }`}
-                      title="Keep selected sizes locked for continuous product entry until modal is closed"
-                    >
-                      {isSizeLocked ? <Lock className="w-2.5 h-2.5 text-rose-600 dark:text-rose-400" /> : <Unlock className="w-2.5 h-2.5 text-emerald-600 dark:text-emerald-400" />}
-                      <span>{isSizeLocked ? 'Locked' : 'Unlock'}</span>
-                    </button>
-                  )}
-                  {selectedSizes.length > 0 && (
-                    <span className="text-[10.5px] bg-pink-100 dark:bg-pink-950 text-pink-700 dark:text-pink-300 px-2 py-0.2 rounded-full font-bold">
-                      {selectedSizes.join(', ')}
-                    </span>
-                  )}
-                  {selectedSizes.length === 1 && setVariants.length === 1 && (
-                    <button
-                      type="button"
-                      onClick={() => handleAddVariantRowForSize(selectedSizes[0])}
-                      className="text-[10px] px-2 py-0.5 rounded bg-indigo-50 hover:bg-indigo-100 text-indigo-700 dark:bg-slate-800 dark:text-indigo-300 border border-indigo-200 dark:border-slate-700 font-bold flex items-center gap-1 transition-colors"
-                      title="Split this size into multiple color pieces"
-                    >
-                      <Plus className="w-3 h-3" />
-                      <span>+ Color Variant</span>
-                    </button>
-                  )}
-                </div>
-
-                <div className="flex items-center gap-1">
-                  <input
-                    type="text"
-                    placeholder="Custom size (e.g. 4-5Y)"
-                    value={customSize}
-                    onChange={(e) => setCustomSize(e.target.value)}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter') {
-                        e.preventDefault();
-                        handleAddCustomSize();
-                      }
-                    }}
-                    className="w-36 px-2 py-0.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-md text-[11px]"
-                  />
-                  <button
-                    type="button"
-                    onClick={handleAddCustomSize}
-                    className="px-2 py-0.5 bg-slate-800 hover:bg-slate-700 text-white font-bold rounded-md text-[11px]"
-                  >
-                    + Size
-                  </button>
-                </div>
-              </div>
-
-              <div className="flex flex-wrap gap-1">
-                {PRESET_SIZES.map((sz) => {
-                  const isFreeSize = sz === 'Free Size';
-                  const isSelected = selectedSizes.includes(sz) || (isFreeSize && selectedSizes.includes('F SZ'));
-                  return (
-                    <button
-                      type="button"
-                      key={sz}
-                      onClick={() => toggleSize(sz)}
-                      className={`px-2 py-0.5 rounded-md font-bold font-mono text-[11px] transition-all flex items-center gap-0.5 ${
-                        isSelected
-                          ? 'bg-pink-600 text-white shadow-2xs'
-                          : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-700 hover:border-pink-300'
-                      }`}
-                    >
-                      <span>{sz}</span>
-                    </button>
-                  );
-                })}
-              </div>
-
-              {/* Bunch / Set Breakdown Strip (Option B) */}
-              {setVariants.length > 1 && (
-                <div className="mt-2.5 p-2.5 bg-indigo-50/80 dark:bg-slate-800/80 rounded-xl border border-indigo-200 dark:border-slate-700 space-y-2">
-                  <div className="flex items-center justify-between">
-                    <div className="flex items-center space-x-2">
-                      <span className="text-[11px] font-black text-indigo-900 dark:text-indigo-300 uppercase tracking-wider flex items-center gap-1.5">
-                        <Package className="w-3.5 h-3.5 text-indigo-600" />
-                        Bunch / Set Breakdown ({setVariants.length} Items)
-                      </span>
-                      <span className="text-[10px] bg-indigo-200/80 text-indigo-800 dark:bg-indigo-950 dark:text-indigo-300 font-bold px-2 py-0.2 rounded-full">
-                        Total {setVariants.reduce((sum, v) => sum + (v.quantity || 1), 0)} pcs
-                      </span>
                     </div>
-                    <span className="text-[10.5px] text-slate-500 font-medium">
-                      Set different color & quantity for each piece in bunch
-                    </span>
-                  </div>
-
-                  <div className="overflow-x-auto rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 max-h-48 overflow-y-auto">
-                    <table className="w-full text-xs text-left">
-                      <thead className="bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 font-bold uppercase text-[10px] sticky top-0 z-10">
-                        <tr>
-                          <th className="py-1 px-2.5 w-16">Size</th>
-                          <th className="py-1 px-2.5">Color</th>
-                          <th className="py-1 px-2.5 w-20 text-center">Qty</th>
-                          <th className="py-1 px-2 text-center w-24">Actions</th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                        {setVariants.map((v) => (
-                          <tr key={v.id} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/50">
-                            <td className="py-1 px-2.5 font-bold font-mono text-indigo-600 dark:text-indigo-400">
-                              <span className="px-1.5 py-0.5 bg-indigo-50 dark:bg-indigo-950/80 rounded border border-indigo-200 dark:border-indigo-800 text-[11px]">
-                                {v.size || 'No Size'}
-                              </span>
-                            </td>
-                            <td className="py-1 px-2.5">
-                              <div className="flex items-center space-x-1.5">
-                                <input
-                                  type="text"
-                                  value={v.color}
-                                  onChange={(e) => handleVariantColorChange(v.id, e.target.value)}
-                                  placeholder="e.g. Red, Blue, Navy"
-                                  className="w-32 px-2 py-0.5 text-xs font-semibold bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded focus:border-indigo-500 focus:outline-none"
-                                />
-                                <div className="hidden sm:flex items-center space-x-1">
-                                  {QUICK_COLORS.slice(0, 5).map(qc => (
-                                    <button
-                                      key={qc}
-                                      type="button"
-                                      onClick={() => handleVariantColorChange(v.id, qc)}
-                                      className={`text-[9px] px-1.5 py-0.5 rounded border transition-colors ${
-                                        v.color.toLowerCase() === qc.toLowerCase()
-                                          ? 'bg-indigo-600 text-white border-indigo-600 font-bold'
-                                          : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400 border-slate-200 dark:border-slate-700 hover:bg-slate-200'
-                                      }`}
-                                    >
-                                      {qc}
-                                    </button>
-                                  ))}
-                                </div>
-                              </div>
-                            </td>
-                            <td className="py-1 px-2.5 text-center">
-                              <input
-                                type="number"
-                                min="1"
-                                value={v.quantity}
-                                onFocus={(e) => e.currentTarget.select()}
-                                onChange={(e) => handleVariantQtyChange(v.id, parseInt(e.target.value) || 1)}
-                                className="w-14 px-1 py-0.5 text-xs font-bold font-mono text-center bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded"
-                              />
-                            </td>
-                            <td className="py-1 px-2 text-center">
-                              <div className="flex items-center justify-center space-x-1">
-                                <button
-                                  type="button"
-                                  onClick={() => handleAddVariantRowForSize(v.size)}
-                                  className="px-1.5 py-0.5 text-[9.5px] font-bold text-indigo-600 hover:text-indigo-800 dark:text-indigo-400 bg-indigo-50 dark:bg-indigo-950 rounded border border-indigo-200 dark:border-indigo-800"
-                                  title="Add another piece/color for this size"
-                                >
-                                  + Color
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => handleRemoveVariantRow(v.id)}
-                                  className="p-0.5 text-slate-400 hover:text-rose-600 rounded"
-                                  title="Remove this item"
-                                >
-                                  <X className="w-3.5 h-3.5" />
-                                </button>
-                              </div>
-                            </td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
                   </div>
                 </div>
-              )}
-            </div>
+              </div>
 
-            {/* SECTION 5: Compact Split Row — Left: Season, Alert, Speed Dial | Right: GST */}
-            <div className="grid grid-cols-12 gap-3">
-              {/* Left 6 cols: Season, Min Stock, Speed Dial */}
-              <div className="col-span-6 grid grid-cols-3 gap-2 p-2.5 rounded-xl bg-slate-50/70 dark:bg-slate-800/40 border border-slate-200/80 dark:border-slate-800">
+              {/* SECTION 2: Pricing & Stock (Cleanly Aligned 4-Column Row) */}
+              <div className="grid grid-cols-4 gap-3 bg-slate-50/70 dark:bg-slate-800/40 p-3 rounded-xl border border-slate-200/80 dark:border-slate-800 items-start">
                 <div>
-                  <label className="block font-bold text-slate-700 dark:text-slate-300 mb-1 text-[11px]">
-                    Season / Tag
-                  </label>
-                  <select
-                    value={formData.season}
-                    onChange={(e) => setFormData({ ...formData, season: e.target.value })}
-                    className="w-full px-2 py-1 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg font-semibold text-[11px]"
-                  >
-                    {FESTIVAL_PRESETS.map((fest) => (
-                      <option key={fest} value={fest}>{fest}</option>
-                    ))}
-                  </select>
-                  {formData.season === 'Custom' && (
-                    <input
-                      type="text"
-                      placeholder="Custom season..."
-                      value={formData.custom_season}
-                      onChange={(e) => setFormData({ ...formData, custom_season: e.target.value })}
-                      className="w-full mt-1 px-2 py-0.5 bg-white dark:bg-slate-900 border rounded text-[10.5px]"
-                    />
-                  )}
-                </div>
-
-                <div>
-                  <div className="flex items-center justify-between mb-1">
-                    <label className="font-bold text-slate-700 dark:text-slate-300 text-[11px]">
-                      Low Stock
+                  <div className="h-5 flex items-center justify-between mb-1">
+                    <label className="font-bold text-slate-600 dark:text-slate-300 truncate">
+                      {quickEditProduct && quickAddQty > 0 ? 'Batch Cost (₹)' : 'Purchase Cost (₹)'}
                     </label>
-                    <button
-                      type="button"
-                      onClick={() => setIsMinStockLocked(!isMinStockLocked)}
-                      className={`text-[9px] flex items-center gap-0.5 px-1 py-0.2 rounded font-bold transition-colors border ${
-                        isMinStockLocked
-                          ? 'border-rose-300 dark:border-rose-800 bg-rose-100 text-rose-700 dark:bg-rose-950/80 dark:text-rose-300'
-                          : 'border-emerald-300 dark:border-emerald-800 bg-emerald-100 text-emerald-700 dark:bg-emerald-950/80 dark:text-emerald-300'
-                      }`}
-                      title="Keep Low Stock Alert limit locked until modal is closed"
-                    >
-                      {isMinStockLocked ? <Lock className="w-2.5 h-2.5 text-rose-600 dark:text-rose-400" /> : <Unlock className="w-2.5 h-2.5 text-emerald-600 dark:text-emerald-400" />}
-                      <span>{isMinStockLocked ? 'Locked' : 'Unlock'}</span>
-                    </button>
+                    {quickEditProduct && (
+                      <span className="text-[10px] font-mono text-indigo-600 dark:text-indigo-400 font-bold shrink-0">
+                        AVCO ₹{quickOldAvco.toFixed(0)}
+                      </span>
+                    )}
                   </div>
                   <input
                     type="number"
-                    value={formData.min_stock_alert}
+                    value={formData.purchase_price || ''}
                     onFocus={(e) => e.currentTarget.select()}
                     onClick={(e) => e.currentTarget.select()}
-                    onChange={(e) => {
-                      const raw = e.target.value;
-                      if (raw === '') {
-                        setFormData({ ...formData, min_stock_alert: 0 });
-                        setLockedMinStockAlert(0);
-                        return;
-                      }
-                      const parsed = parseInt(raw, 10);
-                      const nextVal = Number.isNaN(parsed) ? 0 : Math.max(0, parsed);
-                      setFormData({
-                        ...formData,
-                        min_stock_alert: nextVal
-                      });
-                      setLockedMinStockAlert(nextVal);
-                    }}
-                    className="w-full px-2 py-1 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 focus:border-pink-600 rounded-lg font-mono text-[11px] focus:outline-none"
+                    onChange={(e) => handlePriceChange(parseFloat(e.target.value) || 0, formData.transportation_cost, formData.selling_price)}
+                    placeholder="0"
+                    className="w-full h-8 px-2.5 font-mono font-bold bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 focus:border-pink-500 rounded-lg focus:outline-none"
                     min="0"
                   />
                 </div>
 
                 <div>
-                  <label className="block font-bold text-slate-700 dark:text-slate-300 mb-1 text-[11px]">
-                    Speed Dial
-                  </label>
-                  <div className="flex items-center gap-1">
-                    <input
-                      type="checkbox"
-                      checked={formData.is_speed_dial}
-                      onChange={(e) => setFormData({ ...formData, is_speed_dial: e.target.checked })}
-                      className="w-3.5 h-3.5 text-pink-600 rounded border-slate-300"
-                    />
-                    <input
-                      type="text"
-                      placeholder="#1 / M1"
-                      value={formData.speed_dial_code}
-                      disabled={!formData.is_speed_dial}
-                      onChange={(e) => setFormData({ ...formData, speed_dial_code: e.target.value.toUpperCase() })}
-                      className="w-full px-2 py-1 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg font-mono text-[11px] uppercase disabled:opacity-40"
-                    />
+                  <div className="h-5 flex items-center justify-between mb-1">
+                    <label className="font-bold text-slate-600 dark:text-slate-300 truncate">
+                      Transport (₹)
+                    </label>
+                    {!activeEditProduct && (
+                      <LockToggleButton
+                        locked={isTransportationLocked}
+                        onToggle={() => setIsTransportationLocked(!isTransportationLocked)}
+                        title="Transport Cost Lock"
+                      />
+                    )}
                   </div>
+                  <input
+                    type="number"
+                    value={formData.transportation_cost || ''}
+                    onFocus={(e) => e.currentTarget.select()}
+                    onClick={(e) => e.currentTarget.select()}
+                    onChange={(e) => {
+                      const val = parseFloat(e.target.value) || 0;
+                      if (!activeEditProduct && isTransportationLocked) {
+                        setLockedTransportationCost(val);
+                      }
+                      handlePriceChange(formData.purchase_price, val, formData.selling_price);
+                    }}
+                    placeholder="0"
+                    className="w-full h-8 px-2.5 font-mono font-bold bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 focus:border-pink-500 rounded-lg focus:outline-none"
+                    min="0"
+                  />
+                </div>
+
+                <div>
+                  <div className="h-5 flex items-center justify-between mb-1">
+                    <label className="font-bold text-slate-600 dark:text-slate-300 truncate">
+                      Selling Price (₹) *
+                    </label>
+                  </div>
+                  <input
+                    type="number"
+                    value={formData.selling_price || ''}
+                    onFocus={(e) => e.currentTarget.select()}
+                    onClick={(e) => e.currentTarget.select()}
+                    onChange={(e) => handlePriceChange(formData.purchase_price, formData.transportation_cost, parseFloat(e.target.value) || 0)}
+                    placeholder="0"
+                    className="w-full h-8 px-2.5 font-mono font-bold bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 focus:border-pink-500 rounded-lg focus:outline-none"
+                    required
+                    min="1"
+                  />
+                </div>
+
+                <div>
+                  {quickEditProduct ? (
+                    <div>
+                      <div className="h-5 flex items-center justify-between mb-1">
+                        <label className="font-bold text-indigo-700 dark:text-indigo-300 truncate">
+                          + Add Qty (Now: {quickOldStock})
+                        </label>
+                        {quickAddQty > 0 && (
+                          <span className="text-[10px] font-mono font-bold text-emerald-700 dark:text-emerald-300 bg-emerald-100 dark:bg-emerald-950 px-1.5 rounded shrink-0">
+                            → {quickNewTotalStock}
+                          </span>
+                        )}
+                      </div>
+                      <input
+                        ref={restockQtyInputRef}
+                        type="number"
+                        value={restockAddQty === 0 ? '' : restockAddQty}
+                        onFocus={(e) => e.currentTarget.select()}
+                        onClick={(e) => e.currentTarget.select()}
+                        onChange={(e) => {
+                          const qtyVal = Math.max(0, parseInt(e.target.value, 10) || 0);
+                          setRestockAddQty(qtyVal);
+                        }}
+                        placeholder="+0"
+                        className="w-full h-8 px-2.5 font-mono font-bold bg-indigo-50/70 dark:bg-indigo-950/40 border-2 border-indigo-400 dark:border-indigo-700 focus:border-indigo-600 rounded-lg focus:outline-none text-indigo-900 dark:text-white"
+                        min="0"
+                      />
+                      {quickAddQty > 0 && isBarcodeQueueEnabled ? (
+                        <label className="mt-1 flex items-center gap-1 text-[10px] text-emerald-700 dark:text-emerald-300 font-semibold cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={queueRestockStickers}
+                            onChange={(e) => setQueueRestockStickers(e.target.checked)}
+                            className="w-3 h-3 text-emerald-600 rounded"
+                          />
+                          <span>Queue +{quickAddQty} stickers</span>
+                        </label>
+                      ) : quickAddQty === 0 ? (
+                        <div className="mt-1 flex items-center justify-between gap-1 text-[10px] text-slate-500">
+                          <span>Exact Stock:</span>
+                          <input
+                            type="number"
+                            min="0"
+                            value={formData.stock_quantity}
+                            onFocus={(e) => e.currentTarget.select()}
+                            onChange={(e) => setFormData({ ...formData, stock_quantity: Math.max(0, parseInt(e.target.value, 10) || 0) })}
+                            className="w-14 px-1.5 py-0.2 font-mono font-bold text-right bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded"
+                          />
+                        </div>
+                      ) : null}
+                    </div>
+                  ) : (
+                    <>
+                      <div className="h-5 flex items-center justify-between mb-1">
+                        <label className="font-bold text-slate-600 dark:text-slate-300 truncate">
+                          Quantity (Pcs) *
+                        </label>
+                      </div>
+                      <input
+                        type="number"
+                        value={formData.stock_quantity || ''}
+                        onFocus={(e) => e.currentTarget.select()}
+                        onClick={(e) => e.currentTarget.select()}
+                        onChange={(e) => setFormData({ ...formData, stock_quantity: parseInt(e.target.value) || 1 })}
+                        placeholder="1"
+                        className="w-full h-8 px-2.5 font-mono font-bold bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 focus:border-pink-500 rounded-lg focus:outline-none"
+                        min={product ? 0 : 1}
+                        required
+                      />
+                    </>
+                  )}
                 </div>
               </div>
 
-              {/* Right 6 cols: Compact GST Rates */}
-              <div className="col-span-6 p-2.5 rounded-xl bg-emerald-50/50 dark:bg-emerald-950/20 border border-emerald-200/80 dark:border-emerald-900/40 flex flex-col justify-between">
-                <div className="flex items-center justify-between mb-1">
-                  <span className="font-bold text-slate-800 dark:text-white flex items-center gap-1 text-[11px]">
-                    <Percent className="w-3.5 h-3.5 text-emerald-600" />
-                    <span>GST Rate</span>
-                  </span>
-                  <div className="flex items-center gap-1">
-                    {GST_PRESETS.map((rate) => (
+              {/* SECTION 3: Category, Subcategory, Vendor & Color (Cleanly Aligned 4-Column Row) */}
+              <div className="grid grid-cols-4 gap-3 items-start">
+                <div>
+                  <div className="h-5 flex items-center justify-between mb-1">
+                    <label className="font-bold text-slate-700 dark:text-slate-200">Category</label>
+                    {!activeEditProduct && (
+                      <LockToggleButton
+                        locked={isCategoryLocked}
+                        onToggle={() => setIsCategoryLocked(!isCategoryLocked)}
+                        title="Category Lock"
+                      />
+                    )}
+                  </div>
+                  <select
+                    value={formData.category_id || ''}
+                    onChange={(e) => {
+                      const catId = parseInt(e.target.value) || undefined;
+                      const catObj = categories.find(c => c.id === catId);
+                      const subId = catObj?.subcategories[0]?.id || undefined;
+                      setFormData({
+                        ...formData,
+                        category_id: catId,
+                        subcategory_id: subId
+                      });
+                      if (!activeEditProduct) {
+                        setLockedCategoryId(catId);
+                        setLockedSubcategoryId(subId);
+                      }
+                    }}
+                    className="w-full h-8 px-2.5 bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg font-semibold"
+                  >
+                    <option value="">Select Category</option>
+                    {categories.map((c) => (
+                      <option key={c.id} value={c.id}>{c.name}</option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <div className="h-5 flex items-center justify-between mb-1">
+                    <label className="font-bold text-slate-700 dark:text-slate-200">Sub Category</label>
+                  </div>
+                  <select
+                    value={formData.subcategory_id || ''}
+                    onChange={(e) => {
+                      const subId = parseInt(e.target.value) || undefined;
+                      setFormData({ ...formData, subcategory_id: subId });
+                      if (!activeEditProduct) setLockedSubcategoryId(subId);
+                    }}
+                    className="w-full h-8 px-2.5 bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg font-semibold"
+                  >
+                    <option value="">Select Subcategory</option>
+                    {subcategoriesList.map((sc) => (
+                      <option key={sc.id} value={sc.id}>{sc.name}</option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <div className="h-5 flex items-center justify-between mb-1">
+                    <label className="font-bold text-slate-700 dark:text-slate-200 flex items-center gap-1">
+                      <Truck className="w-3 h-3 text-pink-500" />
+                      <span>Vendor</span>
+                    </label>
+                    {!activeEditProduct && (
+                      <LockToggleButton
+                        locked={isVendorLocked}
+                        onToggle={() => setIsVendorLocked(!isVendorLocked)}
+                        title="Vendor Lock"
+                      />
+                    )}
+                  </div>
+                  <input
+                    type="text"
+                    list="vendors-datalist"
+                    value={formData.vendor_code}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setFormData({ ...formData, vendor_code: val });
+                      if (!activeEditProduct) setLockedVendorCode(val);
+                    }}
+                    placeholder="e.g. VEN-001"
+                    className="w-full h-8 px-2.5 bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg font-mono text-xs font-semibold"
+                  />
+                  <datalist id="vendors-datalist">
+                    {vendors.map(v => (
+                      <option key={v.id} value={v.vendor_code || v.name}>{v.name} ({v.vendor_code || 'No code'})</option>
+                    ))}
+                  </datalist>
+                </div>
+
+                <div>
+                  <div className="h-5 flex items-center justify-between mb-1">
+                    <label className="font-bold text-slate-700 dark:text-slate-200">Color</label>
+                  </div>
+                  <input
+                    type="text"
+                    value={formData.color}
+                    onChange={(e) => setFormData({ ...formData, color: capitalizeFirstWord(e.target.value) })}
+                    placeholder="e.g. Red, Pink, Blue"
+                    className="w-full h-8 px-2.5 bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg font-medium"
+                  />
+                </div>
+              </div>
+
+              {/* SECTION 4: Sizes Bar */}
+              <div className="p-2.5 bg-slate-50/70 dark:bg-slate-800/40 rounded-xl border border-slate-200/80 dark:border-slate-800 space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <label className="font-bold text-slate-700 dark:text-slate-200">Sizes</label>
+                    {!activeEditProduct && (
+                      <LockToggleButton
+                        locked={isSizeLocked}
+                        onToggle={() => setIsSizeLocked(!isSizeLocked)}
+                        title="Sizes Lock"
+                      />
+                    )}
+                    {selectedSizes.length > 0 && (
+                      <span className="text-[10.5px] bg-pink-100 dark:bg-pink-950 text-pink-700 dark:text-pink-300 px-2 py-0.2 rounded-full font-bold">
+                        {selectedSizes.join(', ')}
+                      </span>
+                    )}
+                    {!activeEditProduct && selectedSizes.length === 1 && setVariants.length === 1 && (
                       <button
                         type="button"
-                        key={rate}
-                        onClick={() => handleTotalGstChange(rate)}
-                        className={`px-1.5 py-0.2 rounded text-[10px] font-bold font-mono transition-all ${
-                          formData.gst_percent === rate
-                            ? 'bg-emerald-600 text-white'
-                            : 'bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
-                        }`}
+                        tabIndex={-1}
+                        onClick={() => handleAddVariantRowForSize(selectedSizes[0])}
+                        className="text-[10.5px] px-2 py-0.5 rounded-md bg-indigo-50 hover:bg-indigo-100 text-indigo-700 dark:bg-slate-800 dark:text-indigo-300 border border-indigo-200 dark:border-slate-700 font-bold flex items-center gap-1 transition-colors"
+                        title="Split this size into multiple color pieces"
                       >
-                        {rate}%
+                        <Plus className="w-3 h-3" />
+                        <span>Color Variant</span>
                       </button>
-                    ))}
+                    )}
+                  </div>
+
+                  <div className="flex items-center gap-1">
+                    <input
+                      type="text"
+                      tabIndex={-1}
+                      placeholder="Custom size (e.g. 4-5Y)"
+                      value={customSize}
+                      onChange={(e) => setCustomSize(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault();
+                          handleAddCustomSize();
+                        }
+                      }}
+                      className="w-36 h-6 px-2 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-md text-[11px]"
+                    />
+                    <button
+                      type="button"
+                      tabIndex={-1}
+                      onClick={handleAddCustomSize}
+                      className="h-6 px-2 bg-slate-800 hover:bg-slate-700 text-white font-bold rounded-md text-[11px]"
+                    >
+                      + Size
+                    </button>
                   </div>
                 </div>
 
-                <div className="grid grid-cols-3 gap-2">
-                  <div className="flex items-center bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg px-2 py-1">
-                    <span className="text-[10px] text-slate-400 font-bold mr-1">Total:</span>
-                    <input
-                      type="number"
-                      step="0.01"
-                      min="0"
-                      value={formData.gst_percent === 0 ? '' : formData.gst_percent}
-                      onFocus={(e) => e.currentTarget.select()}
-                      onClick={(e) => e.currentTarget.select()}
-                      onChange={(e) => handleTotalGstChange(parseFloat(e.target.value) || 0)}
-                      placeholder="0"
-                      className="w-full font-mono font-bold text-right text-[11px] bg-transparent focus:outline-none"
-                    />
-                    <span className="text-[10px] text-slate-400 ml-0.5">%</span>
+                <div className="flex flex-wrap gap-1">
+                  {PRESET_SIZES.map((sz) => {
+                    const isFreeSize = sz === 'Free Size';
+                    const isSelected = selectedSizes.includes(sz) || (isFreeSize && selectedSizes.includes('F SZ'));
+                    return (
+                      <button
+                        type="button"
+                        tabIndex={-1}
+                        key={sz}
+                        onClick={() => toggleSize(sz)}
+                        className={`px-2 py-0.5 rounded-md font-bold font-mono text-[11px] transition-all ${
+                          isSelected
+                            ? 'bg-pink-600 text-white shadow-2xs'
+                            : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-700 hover:border-pink-300'
+                        }`}
+                      >
+                        {sz}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {/* Bunch / Set Breakdown Strip */}
+                {setVariants.length > 1 && (
+                  <div className="mt-2 p-2.5 bg-indigo-50/70 dark:bg-slate-800/80 rounded-xl border border-indigo-200 dark:border-slate-700 space-y-2">
+                    <div className="flex items-center justify-between">
+                      <div className="flex items-center space-x-2">
+                        <span className="text-[11px] font-bold text-indigo-900 dark:text-indigo-300 flex items-center gap-1.5">
+                          <Package className="w-3.5 h-3.5 text-indigo-600" />
+                          <span>Set Breakdown ({setVariants.length} Items)</span>
+                        </span>
+                        <span className="text-[10px] bg-indigo-200/80 text-indigo-800 dark:bg-indigo-950 dark:text-indigo-300 font-bold px-2 py-0.2 rounded-full">
+                          Total {setVariants.reduce((sum, v) => sum + (v.quantity || 1), 0)} pcs
+                        </span>
+                      </div>
+                      <span className="text-[10px] text-slate-500">Set color &amp; qty per piece</span>
+                    </div>
+
+                    <div className="overflow-x-auto rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 max-h-44 overflow-y-auto">
+                      <table className="w-full text-xs text-left">
+                        <thead className="bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 font-bold uppercase text-[10px] sticky top-0 z-10">
+                          <tr>
+                            <th className="py-1 px-2.5 w-16">Size</th>
+                            <th className="py-1 px-2.5">Color</th>
+                            <th className="py-1 px-2.5 w-20 text-center">Qty</th>
+                            <th className="py-1 px-2 text-center w-24">Actions</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                          {setVariants.map((v) => (
+                            <tr key={v.id} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/50">
+                              <td className="py-1 px-2.5 font-bold font-mono text-indigo-600 dark:text-indigo-400">
+                                <span className="px-1.5 py-0.5 bg-indigo-50 dark:bg-indigo-950/80 rounded border border-indigo-200 dark:border-indigo-800 text-[11px]">
+                                  {v.size || 'No Size'}
+                                </span>
+                              </td>
+                              <td className="py-1 px-2.5">
+                                <div className="flex items-center space-x-1.5">
+                                  <input
+                                    type="text"
+                                    value={v.color}
+                                    onChange={(e) => handleVariantColorChange(v.id, e.target.value)}
+                                    placeholder="e.g. Red, Blue"
+                                    className="w-28 px-2 py-0.5 text-xs font-semibold bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded focus:border-indigo-500 focus:outline-none"
+                                  />
+                                  <div className="hidden sm:flex items-center space-x-1">
+                                    {QUICK_COLORS.slice(0, 5).map(qc => (
+                                      <button
+                                        key={qc}
+                                        type="button"
+                                        onClick={() => handleVariantColorChange(v.id, qc)}
+                                        className={`text-[9px] px-1.5 py-0.5 rounded border transition-colors ${
+                                          v.color.toLowerCase() === qc.toLowerCase()
+                                            ? 'bg-indigo-600 text-white border-indigo-600 font-bold'
+                                            : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400 border-slate-200 dark:border-slate-700 hover:bg-slate-200'
+                                        }`}
+                                      >
+                                        {qc}
+                                      </button>
+                                    ))}
+                                  </div>
+                                </div>
+                              </td>
+                              <td className="py-1 px-2.5 text-center">
+                                <input
+                                  type="number"
+                                  min="1"
+                                  value={v.quantity}
+                                  onFocus={(e) => e.currentTarget.select()}
+                                  onChange={(e) => handleVariantQtyChange(v.id, parseInt(e.target.value) || 1)}
+                                  className="w-14 px-1 py-0.5 text-xs font-bold font-mono text-center bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded"
+                                />
+                              </td>
+                              <td className="py-1 px-2 text-center">
+                                <div className="flex items-center justify-center space-x-1">
+                                  <button
+                                    type="button"
+                                    onClick={() => handleAddVariantRowForSize(v.size)}
+                                    className="px-1.5 py-0.5 text-[9.5px] font-bold text-indigo-600 hover:text-indigo-800 dark:text-indigo-400 bg-indigo-50 dark:bg-indigo-950 rounded border border-indigo-200 dark:border-indigo-800"
+                                    title="Add another piece/color for this size"
+                                  >
+                                    + Color
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleRemoveVariantRow(v.id)}
+                                    className="p-0.5 text-slate-400 hover:text-rose-600 rounded"
+                                    title="Remove this item"
+                                  >
+                                    <X className="w-3.5 h-3.5" />
+                                  </button>
+                                </div>
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              {/* SECTION 5: Season / Low Stock / Speed Dial & GST Rates (Clean Equal Alignment) */}
+              <div className="grid grid-cols-12 gap-3 items-stretch">
+                {/* Left 6 cols: Season, Low Stock, Speed Dial */}
+                <div className="col-span-6 grid grid-cols-3 gap-2.5 p-2.5 rounded-xl bg-slate-50/70 dark:bg-slate-800/40 border border-slate-200/80 dark:border-slate-800">
+                  <div>
+                    <div className="h-5 flex items-center justify-between mb-1">
+                      <label className="font-bold text-slate-700 dark:text-slate-200 text-[11px]">
+                        Season / Tag
+                      </label>
+                      {!activeEditProduct && (
+                        <LockToggleButton
+                          locked={isSeasonLocked}
+                          onToggle={() => setIsSeasonLocked(!isSeasonLocked)}
+                          title="Season Lock"
+                        />
+                      )}
+                    </div>
+                    <select
+                      value={formData.season}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setFormData({ ...formData, season: val });
+                        if (!activeEditProduct) setLockedSeason(val);
+                      }}
+                      className="w-full h-7 px-2 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg font-semibold text-[11px]"
+                    >
+                      {FESTIVAL_PRESETS.map((fest) => (
+                        <option key={fest} value={fest}>{fest}</option>
+                      ))}
+                    </select>
+                    {formData.season === 'Custom' && (
+                      <input
+                        type="text"
+                        placeholder="Custom season..."
+                        value={formData.custom_season}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          setFormData({ ...formData, custom_season: val });
+                          if (!activeEditProduct) setLockedCustomSeason(val);
+                        }}
+                        className="w-full mt-1 px-2 py-0.5 bg-white dark:bg-slate-900 border rounded text-[10.5px]"
+                      />
+                    )}
                   </div>
 
-                  <div className="flex items-center bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg px-2 py-1">
-                    <span className="text-[10px] text-slate-400 font-bold mr-1">CGST:</span>
+                  <div>
+                    <div className="h-5 flex items-center justify-between mb-1">
+                      <label className="font-bold text-slate-700 dark:text-slate-200 text-[11px]">
+                        Low Stock
+                      </label>
+                      {!activeEditProduct && (
+                        <LockToggleButton
+                          locked={isMinStockLocked}
+                          onToggle={() => setIsMinStockLocked(!isMinStockLocked)}
+                          title="Low Stock Alert Lock"
+                        />
+                      )}
+                    </div>
                     <input
                       type="number"
-                      step="0.01"
-                      min="0"
-                      value={formData.cgst_percent === 0 ? '' : formData.cgst_percent}
+                      value={formData.min_stock_alert}
                       onFocus={(e) => e.currentTarget.select()}
                       onClick={(e) => e.currentTarget.select()}
-                      onChange={(e) => handleCgstChange(parseFloat(e.target.value) || 0)}
-                      placeholder="0"
-                      className="w-full font-mono font-bold text-right text-[11px] bg-transparent focus:outline-none"
+                      onChange={(e) => {
+                        const raw = e.target.value;
+                        if (raw === '') {
+                          setFormData({ ...formData, min_stock_alert: 0 });
+                          if (!activeEditProduct) setLockedMinStockAlert(0);
+                          return;
+                        }
+                        const parsed = parseInt(raw, 10);
+                        const nextVal = Number.isNaN(parsed) ? 0 : Math.max(0, parsed);
+                        setFormData({
+                          ...formData,
+                          min_stock_alert: nextVal
+                        });
+                        if (!activeEditProduct) setLockedMinStockAlert(nextVal);
+                      }}
+                      className="w-full h-7 px-2 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 focus:border-pink-500 rounded-lg font-mono text-[11px] focus:outline-none"
+                      min="0"
                     />
-                    <span className="text-[10px] text-slate-400 ml-0.5">%</span>
                   </div>
 
-                  <div className="flex items-center bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg px-2 py-1">
-                    <span className="text-[10px] text-slate-400 font-bold mr-1">SGST:</span>
-                    <input
-                      type="number"
-                      step="0.01"
-                      min="0"
-                      value={formData.sgst_percent === 0 ? '' : formData.sgst_percent}
-                      onFocus={(e) => e.currentTarget.select()}
-                      onClick={(e) => e.currentTarget.select()}
-                      onChange={(e) => handleSgstChange(parseFloat(e.target.value) || 0)}
-                      placeholder="0"
-                      className="w-full font-mono font-bold text-right text-[11px] bg-transparent focus:outline-none"
-                    />
-                    <span className="text-[10px] text-slate-400 ml-0.5">%</span>
+                  <div>
+                    <div className="h-5 flex items-center mb-1">
+                      <label className="font-bold text-slate-700 dark:text-slate-200 text-[11px]">
+                        Speed Dial
+                      </label>
+                    </div>
+                    <div className="flex items-center gap-1.5 h-7">
+                      <input
+                        type="checkbox"
+                        tabIndex={-1}
+                        checked={formData.is_speed_dial}
+                        onChange={(e) => setFormData({ ...formData, is_speed_dial: e.target.checked })}
+                        className="w-3.5 h-3.5 text-pink-600 rounded border-slate-300 shrink-0"
+                      />
+                      <input
+                        type="text"
+                        placeholder="#1 / M1"
+                        value={formData.speed_dial_code}
+                        disabled={!formData.is_speed_dial}
+                        onChange={(e) => setFormData({ ...formData, speed_dial_code: e.target.value.toUpperCase() })}
+                        className="w-full h-7 px-2 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg font-mono text-[11px] uppercase disabled:opacity-40"
+                      />
+                    </div>
+                  </div>
+                </div>
+
+                {/* Right 6 cols: Compact GST Rates */}
+                <div className="col-span-6 p-2.5 rounded-xl bg-emerald-50/40 dark:bg-emerald-950/20 border border-emerald-200/80 dark:border-emerald-900/40 flex flex-col justify-between">
+                  <div className="h-5 flex items-center justify-between mb-1">
+                    <span className="font-bold text-slate-800 dark:text-white flex items-center gap-1 text-[11px]">
+                      <Percent className="w-3.5 h-3.5 text-emerald-600" />
+                      <span>GST Rate</span>
+                    </span>
+                    <div className="flex items-center gap-1">
+                      {GST_PRESETS.map((rate) => (
+                        <button
+                          type="button"
+                          tabIndex={-1}
+                          key={rate}
+                          onClick={() => handleTotalGstChange(rate)}
+                          className={`px-1.5 py-0.2 rounded text-[10px] font-bold font-mono transition-all ${
+                            formData.gst_percent === rate
+                              ? 'bg-emerald-600 text-white'
+                              : 'bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
+                          }`}
+                        >
+                          {rate}%
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-3 gap-2">
+                    <div className="h-7 flex items-center bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg px-2">
+                      <span className="text-[10px] text-slate-400 font-bold mr-1">Total</span>
+                      <input
+                        type="number"
+                        step="0.01"
+                        min="0"
+                        value={formData.gst_percent === 0 ? '' : formData.gst_percent}
+                        onFocus={(e) => e.currentTarget.select()}
+                        onClick={(e) => e.currentTarget.select()}
+                        onChange={(e) => handleTotalGstChange(parseFloat(e.target.value) || 0)}
+                        placeholder="0"
+                        className="w-full font-mono font-bold text-right text-[11px] bg-transparent focus:outline-none"
+                      />
+                      <span className="text-[10px] text-slate-400 ml-0.5">%</span>
+                    </div>
+
+                    <div className="h-7 flex items-center bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg px-2">
+                      <span className="text-[10px] text-slate-400 font-bold mr-1">CGST</span>
+                      <input
+                        type="number"
+                        step="0.01"
+                        min="0"
+                        value={formData.cgst_percent === 0 ? '' : formData.cgst_percent}
+                        onFocus={(e) => e.currentTarget.select()}
+                        onClick={(e) => e.currentTarget.select()}
+                        onChange={(e) => handleCgstChange(parseFloat(e.target.value) || 0)}
+                        placeholder="0"
+                        className="w-full font-mono font-bold text-right text-[11px] bg-transparent focus:outline-none"
+                      />
+                      <span className="text-[10px] text-slate-400 ml-0.5">%</span>
+                    </div>
+
+                    <div className="h-7 flex items-center bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg px-2">
+                      <span className="text-[10px] text-slate-400 font-bold mr-1">SGST</span>
+                      <input
+                        type="number"
+                        step="0.01"
+                        min="0"
+                        value={formData.sgst_percent === 0 ? '' : formData.sgst_percent}
+                        onFocus={(e) => e.currentTarget.select()}
+                        onClick={(e) => e.currentTarget.select()}
+                        onChange={(e) => handleSgstChange(parseFloat(e.target.value) || 0)}
+                        placeholder="0"
+                        className="w-full font-mono font-bold text-right text-[11px] bg-transparent focus:outline-none"
+                      />
+                      <span className="text-[10px] text-slate-400 ml-0.5">%</span>
+                    </div>
                   </div>
                 </div>
               </div>
+
             </div>
-          </div>
 
           {/* Sticky Footer Submit Action */}
-          <div className="px-5 py-3 bg-slate-50 dark:bg-slate-800/80 border-t border-slate-200 dark:border-slate-800 flex items-center justify-between">
-            <div className="flex items-center gap-3 text-xs font-mono text-slate-500">
+          <div className="px-4 py-2.5 bg-slate-50 dark:bg-slate-800/80 border-t border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2">
+            <div className="flex items-center flex-wrap gap-3 text-xs font-mono text-slate-500">
               <span>
-                Landed Cost: <strong className="text-slate-800 dark:text-slate-200">₹{((formData.purchase_price || 0) + (formData.transportation_cost || 0)).toFixed(2)}</strong>
-              </span>
-              <span>
-                Net Profit: <strong className={((formData.selling_price || 0) - ((formData.purchase_price || 0) + (formData.transportation_cost || 0))) >= 0 ? "text-emerald-600" : "text-rose-500"}>
-                  ₹{((formData.selling_price || 0) - ((formData.purchase_price || 0) + (formData.transportation_cost || 0))).toFixed(2)}/pc
+                {quickEditProduct && quickAddQty > 0 ? 'New AVCO:' : 'Cost:'}{' '}
+                <strong className="text-slate-800 dark:text-slate-200">
+                  ₹{quickPreviewAvco.toFixed(2)}
                 </strong>
               </span>
               <span>
-                Margin: <strong className="text-emerald-600">{formData.margin_percent}%</strong>
+                Profit:{' '}
+                <strong className={((formData.selling_price || 0) - quickPreviewAvco) >= 0 ? "text-emerald-600" : "text-rose-500"}>
+                  ₹{((formData.selling_price || 0) - quickPreviewAvco).toFixed(2)}
+                </strong>
+              </span>
+              <span>
+                Margin:{' '}
+                <strong className="text-emerald-600">
+                  {quickPreviewAvco > 0 && formData.selling_price > 0
+                    ? `${Math.round(((formData.selling_price - quickPreviewAvco) / quickPreviewAvco) * 10000) / 100}%`
+                    : `${formData.margin_percent}%`}
+                </strong>
               </span>
               {formData.gst_percent > 0 && formData.selling_price > 0 && (
                 <span className="text-[11px] text-emerald-700 dark:text-emerald-400">
-                  • Tax: ₹{((formData.selling_price * formData.gst_percent) / 100).toFixed(2)}
+                  Tax: ₹{((formData.selling_price * formData.gst_percent) / 100).toFixed(2)}
                 </span>
               )}
             </div>
 
-            <div className="flex space-x-2">
-              <button
-                type="button"
-                onClick={onClose}
-                className="px-4 py-1.5 bg-white hover:bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 font-bold rounded-xl text-xs"
-              >
-                Close (Esc)
-              </button>
+            <div className="flex space-x-2 shrink-0">
+              {quickEditProduct ? (
+                <button
+                  type="button"
+                  tabIndex={-1}
+                  onClick={handleCancelQuickEdit}
+                  className="px-3.5 py-1.5 bg-white hover:bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 font-bold rounded-xl text-xs"
+                >
+                  Cancel Update
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  tabIndex={-1}
+                  onClick={onClose}
+                  className="px-4 py-1.5 bg-white hover:bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 font-bold rounded-xl text-xs"
+                >
+                  Close
+                </button>
+              )}
               <button
                 type="submit"
                 disabled={isSubmitting}
-                className="px-6 py-1.5 bg-pink-600 hover:bg-pink-500 text-white font-bold rounded-xl text-xs shadow-md shadow-pink-600/25 active:scale-95 transition-all"
+                className={`px-5 py-1.5 text-white font-bold rounded-xl text-xs shadow-md active:scale-95 transition-all ${
+                  quickEditProduct
+                    ? 'bg-indigo-600 hover:bg-indigo-500 shadow-indigo-600/20'
+                    : 'bg-pink-600 hover:bg-pink-500 shadow-pink-600/20'
+                }`}
               >
-                {isSubmitting ? 'Saving...' : (product ? 'Update Product' : '+ Save Product (Enter)')}
+                {isSubmitting
+                  ? 'Saving...'
+                  : quickEditProduct
+                  ? (quickAddQty > 0 ? `Update & +${quickAddQty} Stock` : 'Update & Continue')
+                  : product
+                  ? 'Update Product'
+                  : '+ Save Product'}
               </button>
             </div>
           </div>
@@ -1572,7 +2372,7 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
 
           {/* Right Column: Live Barcode Print Queue Section (For Fast Continuous Entry) */}
           {!product && (
-            <div className="w-80 shrink-0 border-l border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/60 relative">
+            <div className="w-[275px] xl:w-[295px] shrink-0 border-l border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-900/50 relative">
               <div className="absolute inset-0 flex flex-col">
                 {/* Right Panel Header + ON/OFF Toggle */}
                 <div className="shrink-0 p-3 border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-800/80 space-y-2">
@@ -1587,6 +2387,7 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
                     {/* ON / OFF Switch */}
                     <button
                       type="button"
+                      tabIndex={-1}
                       onClick={toggleBarcodeQueueEnabled}
                       className={`px-2.5 py-0.5 rounded-full text-[10.5px] font-black transition-all flex items-center gap-1 border ${
                         isBarcodeQueueEnabled
@@ -1606,6 +2407,7 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
                       <span>2-UP Start:</span>
                       <button
                         type="button"
+                        tabIndex={-1}
                         onClick={() => setStartSlot('left')}
                         className={`px-1.5 py-0.2 rounded font-bold ${
                           startSlot === 'left'
@@ -1617,6 +2419,7 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
                       </button>
                       <button
                         type="button"
+                        tabIndex={-1}
                         onClick={() => setStartSlot('right')}
                         className={`px-1.5 py-0.2 rounded font-bold ${
                           startSlot === 'right'
@@ -1632,6 +2435,7 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
                     {barcodeQueue.length > 0 && (
                       <button
                         type="button"
+                        tabIndex={-1}
                         onClick={() => setBarcodeQueue([])}
                         className="text-rose-600 hover:text-rose-700 font-bold text-[10.5px]"
                       >
@@ -1690,6 +2494,7 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
 
                             <button
                               type="button"
+                              tabIndex={-1}
                               onClick={() => removeQueueItem(item.uid)}
                               className="p-1 text-slate-400 hover:text-rose-600 rounded"
                               title="Remove from queue"
@@ -1707,6 +2512,7 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
                             <div className="flex items-center gap-1">
                               <button
                                 type="button"
+                                tabIndex={-1}
                                 onClick={() => updateQueueItemCopies(item.uid, -1)}
                                 className="w-6 h-6 rounded-md bg-slate-100 hover:bg-slate-200 dark:bg-slate-700 dark:hover:bg-slate-600 flex items-center justify-center text-slate-700 dark:text-slate-200 font-bold"
                                 title="Decrease sticker quantity"
@@ -1715,6 +2521,7 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
                               </button>
                               <input
                                 type="number"
+                                tabIndex={-1}
                                 min="1"
                                 value={item.copies}
                                 onFocus={(e) => e.currentTarget.select()}
@@ -1724,6 +2531,7 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
                               />
                               <button
                                 type="button"
+                                tabIndex={-1}
                                 onClick={() => updateQueueItemCopies(item.uid, 1)}
                                 className="w-6 h-6 rounded-md bg-slate-100 hover:bg-slate-200 dark:bg-slate-700 dark:hover:bg-slate-600 flex items-center justify-center text-slate-700 dark:text-slate-200 font-bold"
                                 title="Increase sticker quantity"
@@ -1759,6 +2567,7 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
 
                   <button
                     type="button"
+                    tabIndex={-1}
                     disabled={barcodeQueue.length === 0}
                     onClick={handlePrintQueuedBarcodes}
                     className="w-full py-2 px-4 rounded-xl bg-slate-900 hover:bg-slate-800 dark:bg-pink-600 dark:hover:bg-pink-500 text-white font-bold text-xs flex items-center justify-center gap-2 shadow-md disabled:opacity-40 transition-all active:scale-95"

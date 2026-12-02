@@ -205,6 +205,8 @@ export const BillingPage: React.FC = () => {
               )}
               {tabs.length > 1 && (
                 <button
+                  type="button"
+                  tabIndex={-1}
                   onClick={(e) => {
                     e.stopPropagation();
                     closeTab(tab.id);
@@ -218,6 +220,8 @@ export const BillingPage: React.FC = () => {
           ))}
 
           <button
+            type="button"
+            tabIndex={-1}
             onClick={addTab}
             className="p-1.5 rounded-xl bg-white dark:bg-slate-800 text-slate-500 hover:text-pink-600 hover:bg-pink-50 transition-colors shadow-xs"
             title="New Customer Bill Tab"
@@ -228,6 +232,8 @@ export const BillingPage: React.FC = () => {
 
         {/* Parked bills launcher */}
         <button
+          type="button"
+          tabIndex={-1}
           onClick={() => setIsHeldDrawerOpen(true)}
           className="px-3.5 py-1.5 rounded-xl bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-300 border border-amber-200 dark:border-amber-800 text-xs font-bold flex items-center space-x-1.5 hover:bg-amber-100 transition-colors"
         >
@@ -254,6 +260,8 @@ export const BillingPage: React.FC = () => {
             </span>
             {items.length > 0 && (
               <button
+                type="button"
+                tabIndex={-1}
                 onClick={clearActiveCart}
                 className="text-slate-400 hover:text-rose-600 flex items-center space-x-1 normal-case"
               >
@@ -445,6 +453,7 @@ export const BillingPage: React.FC = () => {
                     <div className="flex bg-slate-100 dark:bg-slate-800 p-0.5 rounded-xl text-[11px] font-bold gap-0.5">
                       <button
                         type="button"
+                        tabIndex={-1}
                         onClick={() => setSelectedTenderMode('UPI')}
                         className={`px-2.5 py-1 rounded-lg transition-all ${
                           selectedTenderMode === 'UPI'
@@ -456,6 +465,7 @@ export const BillingPage: React.FC = () => {
                       </button>
                       <button
                         type="button"
+                        tabIndex={-1}
                         onClick={() => setSelectedTenderMode('CASH')}
                         className={`px-2.5 py-1 rounded-lg transition-all ${
                           selectedTenderMode === 'CASH'
@@ -467,6 +477,7 @@ export const BillingPage: React.FC = () => {
                       </button>
                       <button
                         type="button"
+                        tabIndex={-1}
                         onClick={() => setSelectedTenderMode('SPLIT')}
                         className={`px-2.5 py-1 rounded-lg transition-all ${
                           selectedTenderMode === 'SPLIT'
@@ -496,6 +507,7 @@ export const BillingPage: React.FC = () => {
                       <span className="text-slate-400">-₹</span>
                       <input
                         type="number"
+                        tabIndex={-1}
                         value={currentTab?.discountAmount || ''}
                         placeholder="0"
                         onChange={(e) => setBillDiscount(parseFloat(e.target.value) || 0, 'FLAT')}
@@ -558,12 +570,13 @@ export const BillingPage: React.FC = () => {
                 {/* Quick Action Payment Buttons */}
                 <div className="space-y-2 pt-1">
                   <button
+                    type="button"
                     onClick={() => {
                       setPaymentModalInitialMode(selectedTenderMode);
                       setIsPaymentModalOpen(true);
                     }}
                     disabled={items.length === 0}
-                    className="w-full py-4 rounded-2xl bg-gradient-to-r from-pink-600 via-rose-600 to-pink-600 hover:from-pink-500 hover:to-rose-500 text-white font-extrabold text-base shadow-xl shadow-pink-600/30 flex items-center justify-center space-x-2 transition-all active:scale-98 disabled:opacity-40"
+                    className="w-full py-4 rounded-2xl bg-gradient-to-r from-pink-600 via-rose-600 to-pink-600 hover:from-pink-500 hover:to-rose-500 text-white font-extrabold text-base shadow-xl shadow-pink-600/30 flex items-center justify-center space-x-2 transition-all active:scale-98 disabled:opacity-40 focus:outline-none focus:ring-4 focus:ring-pink-400/70"
                   >
                     <QrCode className="w-5 h-5" />
                     <span>PAY &amp; PRINT BILL ({selectedTenderMode === 'CASH' ? 'F8' : selectedTenderMode === 'UPI' ? 'F9' : 'F10'})</span>
@@ -571,6 +584,8 @@ export const BillingPage: React.FC = () => {
 
                   <div className="grid grid-cols-2 gap-2">
                     <button
+                      type="button"
+                      tabIndex={-1}
                       onClick={handleHoldBill}
                       disabled={items.length === 0}
                       className="py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 font-bold text-xs flex items-center justify-center space-x-1.5 transition-colors disabled:opacity-40"
@@ -580,6 +595,8 @@ export const BillingPage: React.FC = () => {
                     </button>
 
                     <button
+                      type="button"
+                      tabIndex={-1}
                       onClick={clearActiveCart}
                       disabled={items.length === 0}
                       className="py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 font-bold text-xs flex items-center justify-center space-x-1.5 transition-colors disabled:opacity-40"

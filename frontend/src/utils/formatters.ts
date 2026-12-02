@@ -8,6 +8,29 @@ export function formatINR(amount: number | undefined | null): string {
   }).format(amount);
 }
 
+/**
+ * Compact Indian currency formatting (K, L, Cr) for KPI cards so large numbers
+ * and negative signs never wrap or clip across lines.
+ * E.g. 1150 -> ₹1.15K | 150000 -> ₹1.50L | 12500000 -> ₹1.25Cr | -2550 -> -₹2.55K
+ */
+export function formatCompactINR(amount: number | undefined | null): string {
+  if (amount === undefined || amount === null || isNaN(amount)) return '₹0';
+  if (Math.abs(amount) < 0.005) return '₹0';
+  const sign = amount < 0 ? '-' : '';
+  const abs = Math.abs(amount);
+
+  if (abs >= 1_00_00_000) {
+    return `${sign}₹${(abs / 1_00_00_000).toFixed(2)}Cr`;
+  }
+  if (abs >= 1_00_000) {
+    return `${sign}₹${(abs / 1_00_000).toFixed(2)}L`;
+  }
+  if (abs >= 1_000) {
+    return `${sign}₹${(abs / 1_000).toFixed(2)}K`;
+  }
+  return `${sign}₹${abs % 1 === 0 ? abs.toFixed(0) : abs.toFixed(2)}`;
+}
+
 export function formatNumber(val: number | undefined | null): string {
   if (val === undefined || val === null || isNaN(val)) return '0';
   return new Intl.NumberFormat('en-IN').format(val);

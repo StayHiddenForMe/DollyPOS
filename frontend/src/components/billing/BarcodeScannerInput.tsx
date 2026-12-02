@@ -171,6 +171,8 @@ export const BarcodeScannerInput: React.FC<BarcodeScannerInputProps> = ({
 
         {/* Speed Dials & Unlisted Quick Action Buttons */}
         <button
+          type="button"
+          tabIndex={-1}
           onClick={onOpenSpeedDials}
           className="px-3.5 py-3 rounded-xl bg-amber-50 hover:bg-amber-100 text-amber-800 dark:bg-amber-950/40 dark:text-amber-300 border border-amber-300 font-semibold text-xs flex items-center space-x-1.5 shadow-sm transition-all whitespace-nowrap active:scale-95"
           title="Speed Dials (F2)"
@@ -180,6 +182,8 @@ export const BarcodeScannerInput: React.FC<BarcodeScannerInputProps> = ({
         </button>
 
         <button
+          type="button"
+          tabIndex={-1}
           onClick={onOpenUnlistedModal}
           className="px-3.5 py-3 rounded-xl bg-slate-800 hover:bg-slate-700 text-white font-semibold text-xs flex items-center space-x-1.5 shadow-sm transition-all whitespace-nowrap active:scale-95"
           title="Add Custom Item (F3)"
