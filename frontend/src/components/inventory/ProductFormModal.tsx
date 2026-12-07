@@ -2,7 +2,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import { Product, Category, Vendor } from '../../types';
 import api from '../../utils/api';
 import { formatDisplayName } from '../../utils/formatters';
-import { X, Tag, Check, Truck, Lock, Unlock, Percent, Plus, Minus, Printer, Trash2, Barcode, RefreshCw, Package, Search, Eye, ArrowLeft, Edit3, Sparkles, Maximize2 } from 'lucide-react';
+import { X, Tag, Check, Truck, Lock, Unlock, Percent, Plus, Minus, Printer, Trash2, Barcode, RefreshCw, Package, Search, Eye, ArrowLeft, Edit3, Sparkles, Maximize2, RotateCcw } from 'lucide-react';
 import {
   GARMENT_STYLE_OPTIONS,
   parseProductStyleCode,
@@ -44,6 +44,7 @@ export interface SetVariantRow {
   size: string;
   color: string;
   quantity: number;
+  speed_dial_code?: string;
 }
 
 const QUICK_COLORS = ['Red', 'Blue', 'Green', 'Yellow', 'Pink', 'Black', 'White', 'Navy', 'Orange', 'Grey'];
@@ -176,6 +177,9 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
 
   const [selectedSizes, setSelectedSizes] = useState<string[]>([]);
   const [setVariants, setSetVariants] = useState<SetVariantRow[]>([]);
+  const [variantSpeedDialErrors, setVariantSpeedDialErrors] = useState<Record<string, string>>({});
+  const variantSpeedDialTimersRef = useRef<Record<string, any>>({});
+  const variantSpeedDialInputRefs = useRef<Record<string, HTMLInputElement | null>>({});
   const [customSize, setCustomSize] = useState('');
   const [customStyleInput, setCustomStyleInput] = useState('');
   const [customStyleCodes, setCustomStyleCodes] = useState<string[]>(() => {
@@ -242,6 +246,13 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
       queueListRef.current.scrollTop = queueListRef.current.scrollHeight;
     }
   }, [barcodeQueue.length]);
+
+  // Auto-dismiss notification banner after 3 seconds
+  useEffect(() => {
+    if (!successBanner) return;
+    const timer = setTimeout(() => setSuccessBanner(null), 3000);
+    return () => clearTimeout(timer);
+  }, [successBanner]);
 
   const toggleBarcodeQueueEnabled = () => {
     const next = !isBarcodeQueueEnabled;
@@ -368,14 +379,17 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
     };
   }, [isOpen, product, showLiveInventory, liveInventorySearch, liveInventoryCategoryId, liveInventoryRefreshTick]);
 
-  // Auto-check similar products as user types Product Name in Add mode
+  // Auto-check similar products by Name + Purchase/Selling Price in Add mode
   useEffect(() => {
     if (!isOpen || activeEditProduct || isMinimized) {
       setSimilarProducts([]);
       return;
     }
     const q = formData.name.trim();
-    if (q.length < 3) {
+    const hasName = q.length >= 2;
+    const hasSell = (formData.selling_price || 0) > 0;
+    const hasBuy = (formData.purchase_price || 0) > 0;
+    if (!hasName && !hasSell && !hasBuy) {
       setSimilarProducts([]);
       return;
     }
@@ -383,7 +397,13 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
     const timer = setTimeout(async () => {
       setSimilarLoading(true);
       try {
-        const res = await api.get(`/inventory/search?q=${encodeURIComponent(q)}&limit=6`);
+        const params = new URLSearchParams();
+        if (hasName) params.set('q', q);
+        if (hasBuy) params.set('purchase_price', String(formData.purchase_price));
+        if (hasSell) params.set('selling_price', String(formData.selling_price));
+        if (formData.category_id) params.set('category_id', String(formData.category_id));
+        params.set('limit', '8');
+        const res = await api.get(`/inventory/similar?${params.toString()}`);
         if (!cancelled) {
           setSimilarProducts(Array.isArray(res.data) ? res.data : []);
         }
@@ -392,12 +412,12 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
       } finally {
         if (!cancelled) setSimilarLoading(false);
       }
-    }, 250);
+    }, 240);
     return () => {
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [formData.name, isOpen, activeEditProduct, isMinimized]);
+  }, [formData.name, formData.purchase_price, formData.selling_price, formData.category_id, isOpen, activeEditProduct, isMinimized]);
 
   useEffect(() => {
     fetchVendors();
@@ -602,6 +622,7 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
     // Fetch exact sequential barcode from backend
     fetchAndApplyNextBarcode();
 
+    setVariantSpeedDialErrors({});
     if (!isSizeLocked) {
       setSelectedSizes([]);
       setSetVariants([]);
@@ -611,7 +632,8 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
           id: `${sz}_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
           size: sz,
           color: '',
-          quantity: 1
+          quantity: 1,
+          speed_dial_code: ''
         }))
       );
     }
@@ -788,6 +810,63 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
     setSetVariants(curr => curr.map(v => v.id === id ? { ...v, quantity: Math.max(1, qty) } : v));
   };
 
+  const handleClearSizes = () => {
+    setSelectedSizes([]);
+    setSetVariants([]);
+    setVariantSpeedDialErrors({});
+    if (!activeEditProduct) setLockedSizes([]);
+  };
+
+  const validateSingleVariantSpeedDial = async (id: string, rawCode: string, allRows: SetVariantRow[]) => {
+    const clean = (rawCode || '').trim().toUpperCase();
+    if (!clean) {
+      setVariantSpeedDialErrors(prev => {
+        if (!prev[id]) return prev;
+        const copy = { ...prev };
+        delete copy[id];
+        return copy;
+      });
+      return true;
+    }
+
+    // Check duplicates within current Set Breakdown rows
+    const dupInBatch = allRows.some(r => r.id !== id && (r.speed_dial_code || '').trim().toUpperCase() === clean);
+    if (dupInBatch) {
+      setVariantSpeedDialErrors(prev => ({ ...prev, [id]: `Duplicate '${clean}' in rows` }));
+      return false;
+    }
+
+    try {
+      const res = await api.get(`/inventory/check-speed-dial/${encodeURIComponent(clean)}`);
+      if (res.data && res.data.available === false) {
+        setVariantSpeedDialErrors(prev => ({ ...prev, [id]: res.data.message || `'${clean}' already exists` }));
+        return false;
+      }
+      setVariantSpeedDialErrors(prev => {
+        if (!prev[id]) return prev;
+        const copy = { ...prev };
+        delete copy[id];
+        return copy;
+      });
+      return true;
+    } catch {
+      return true;
+    }
+  };
+
+  const handleVariantSpeedDialChange = (id: string, rawVal: string) => {
+    const clean = rawVal.toUpperCase();
+    const updatedRows = setVariants.map(v => v.id === id ? { ...v, speed_dial_code: clean } : v);
+    setSetVariants(updatedRows);
+
+    if (variantSpeedDialTimersRef.current[id]) {
+      clearTimeout(variantSpeedDialTimersRef.current[id]);
+    }
+    variantSpeedDialTimersRef.current[id] = setTimeout(() => {
+      validateSingleVariantSpeedDial(id, clean, updatedRows);
+    }, 280);
+  };
+
   const handleAddCustomStyleCode = () => {
     const clean = customStyleInput.trim().toUpperCase().replace(/[^A-Z0-9\/\-]/g, '').slice(0, 6);
     if (!clean) return;
@@ -913,11 +992,37 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
         setTimeout(() => onClose(), 600);
       } else {
         if (selectedSizes.length > 1 || setVariants.length > 1) {
+          // Validate all assigned row speed dials before saving
+          const seenSd = new Set<string>();
+          for (const v of setVariants) {
+            const sd = (v.speed_dial_code || '').trim().toUpperCase();
+            if (!sd) continue;
+            if (seenSd.has(sd)) {
+              setVariantSpeedDialErrors(prev => ({ ...prev, [v.id]: `Duplicate '${sd}' in rows` }));
+              setIsSubmitting(false);
+              variantSpeedDialInputRefs.current[v.id]?.focus();
+              alert(`Duplicate Speed Dial '${sd}' in Set Breakdown (Size ${v.size}). Please assign a unique code.`);
+              return;
+            }
+            seenSd.add(sd);
+            try {
+              const chk = await api.get(`/inventory/check-speed-dial/${encodeURIComponent(sd)}`);
+              if (chk.data && chk.data.available === false) {
+                setVariantSpeedDialErrors(prev => ({ ...prev, [v.id]: chk.data.message || `'${sd}' already exists` }));
+                setIsSubmitting(false);
+                variantSpeedDialInputRefs.current[v.id]?.focus();
+                alert(`${chk.data.message || `Speed Dial '${sd}' already exists.`}\nPlease change it directly in the Set Breakdown table.`);
+                return;
+              }
+            } catch {}
+          }
+
           const variantsPayload = setVariants.length > 0
             ? setVariants.map(v => ({
                 size: v.size,
                 color: v.color.trim() || formData.color || undefined,
-                quantity: v.quantity || 1
+                quantity: v.quantity || 1,
+                speed_dial_code: (v.speed_dial_code || '').trim().toUpperCase() || undefined
               }))
             : selectedSizes.map(sz => ({
                 size: sz,
@@ -946,8 +1051,8 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
             sgst_percent: formData.sgst_percent,
             stock_per_size: formData.stock_quantity || 1,
             min_stock_alert: formData.min_stock_alert,
-            is_speed_dial: formData.is_speed_dial,
-            speed_dial_code: formData.speed_dial_code.trim() || undefined,
+            is_speed_dial: false,
+            speed_dial_code: undefined,
             speed_dial_color: formData.speed_dial_color
           };
           const res = await api.post('/inventory/multi-size', multiPayload);
@@ -1061,6 +1166,7 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
 
   if (!isOpen) return null;
 
+  const isMultiSizeActive = !activeEditProduct && (selectedSizes.length > 1 || setVariants.length > 1);
   const parsedName = parseProductStyleCode(formData.name, formData.fabric);
   const totalQueuedStickers = barcodeQueue.reduce((sum, item) => sum + item.copies, 0);
   const total2UpRows = Math.ceil((totalQueuedStickers + (startSlot === 'right' ? 1 : 0)) / 2);
@@ -1301,50 +1407,71 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
                 {/* VERY TOP: Automatic Similar Products Matched While Typing */}
                 {!activeEditProduct && formData.name.trim().length >= 3 && (similarLoading || similarProducts.length > 0) && (
                   <div className="p-2 rounded-xl border border-amber-300 dark:border-amber-800 bg-amber-50/80 dark:bg-amber-950/30 space-y-1.5">
-                    <div className="flex items-center justify-between text-[10.5px] font-bold text-amber-800 dark:text-amber-300">
+                    <div className="text-[10.5px] font-bold text-amber-800 dark:text-amber-300">
                       <span className="flex items-center gap-1">
                         <Sparkles className="w-3 h-3 text-amber-600 shrink-0" />
-                        <span>{similarLoading ? 'Checking similar...' : `Similar in Stock (${similarProducts.length})`}</span>
+                        <span>
+                          {similarLoading
+                            ? 'Checking similar...'
+                            : (formData.selling_price > 0 || formData.purchase_price > 0)
+                            ? `Similar (${similarProducts.length}) • Closest Price`
+                            : `Similar in Stock (${similarProducts.length})`}
+                        </span>
                       </span>
                     </div>
 
                     {similarProducts.map((sim) => {
                       const sameSize = selectedSizes.length === 1 && sim.size && sim.size.toLowerCase() === selectedSizes[0].toLowerCase();
                       const sameColor = formData.color.trim() && sim.color && sim.color.toLowerCase() === formData.color.trim().toLowerCase();
+                      const simShortCode = sim.fabric && sim.fabric !== 'NONE' ? sim.fabric : '';
                       return (
                         <div
                           key={`sim_${sim.id}`}
-                          className={`p-1.5 rounded-lg bg-white dark:bg-slate-900 border space-y-1 transition-all ${
+                          className={`p-2 rounded-xl bg-white dark:bg-slate-900 border space-y-1.5 transition-all ${
                             sameSize || sameColor
                               ? 'border-amber-400 dark:border-amber-600 ring-1 ring-amber-300/60'
                               : 'border-amber-200 dark:border-slate-700'
                           }`}
                         >
-                          <div className="flex items-start justify-between gap-1">
-                            <span className="font-bold text-[11px] text-slate-800 dark:text-white truncate" title={sim.name}>
-                              {formatDisplayName(sim.name)}
-                            </span>
-                            <span className="px-1.5 py-0.2 rounded bg-emerald-50 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300 font-mono font-bold text-[9.5px] shrink-0">
+                          <div className="flex items-start justify-between gap-1.5">
+                            <div className="min-w-0 flex-1">
+                              <div className="flex items-baseline gap-1 min-w-0">
+                                <span className="font-bold text-[11.5px] text-slate-800 dark:text-white truncate" title={`${sim.name} (${sim.barcode})`}>
+                                  {formatDisplayName(sim.name)}
+                                </span>
+                                {simShortCode && (
+                                  <span className="text-[10px] font-normal text-slate-400 dark:text-slate-500 shrink-0">
+                                    {simShortCode}
+                                  </span>
+                                )}
+                              </div>
+                              <div className="text-[10px] font-mono text-slate-400 flex items-center gap-1 truncate">
+                                <span>{sim.barcode}</span>
+                                {sim.vendor_code && <span>• {sim.vendor_code}</span>}
+                              </div>
+                            </div>
+                            <span className="px-1.5 py-0.5 rounded-md bg-emerald-50 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300 font-mono font-bold text-[10px] shrink-0">
                               {sim.stock_quantity} pcs
                             </span>
                           </div>
-                          <div className="flex items-center justify-between gap-1">
-                            <div className="flex items-center gap-1 flex-wrap text-[9.5px]">
+                          <div className="flex items-center justify-between gap-1 pt-1 border-t border-slate-100 dark:border-slate-800">
+                            <div className="flex items-center gap-1 flex-wrap text-[10px]">
                               {sim.is_speed_dial && sim.speed_dial_code && (
                                 <span className="px-1 py-0.2 rounded bg-amber-100 text-amber-900 border border-amber-300 font-mono font-black">
                                   ⚡{sim.speed_dial_code}
                                 </span>
                               )}
                               {sim.size && (
-                                <span className="px-1 rounded bg-slate-100 dark:bg-slate-800 font-mono font-bold text-slate-700 dark:text-slate-300">
+                                <span className="px-1 py-0.2 rounded bg-slate-100 dark:bg-slate-700 text-slate-700 dark:text-slate-200 font-mono font-bold">
                                   {sim.size}
                                 </span>
                               )}
                               {sim.color && (
-                                <span className="px-1 rounded bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300">
+                                <span className="px-1 py-0.2 rounded bg-slate-100 dark:bg-slate-700 text-slate-600 dark:text-slate-300 font-medium">
                                   {sim.color}
                                 </span>
                               )}
+                              <span className="font-mono text-slate-400">₹{sim.purchase_price}</span>
                               <span className="font-mono font-bold text-pink-600 dark:text-pink-400">
                                 ₹{sim.selling_price}
                               </span>
@@ -1402,13 +1529,18 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
                       >
                         <div className="flex items-start justify-between gap-1.5">
                           <div className="min-w-0 flex-1">
-                            <div className="flex items-center gap-1">
+                            <div className="flex items-baseline gap-1 min-w-0">
                               {isSessionFresh && (
-                                <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 shrink-0" title="Saved in this session" />
+                                <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 shrink-0 self-center" title="Saved in this session" />
                               )}
                               <span className="font-bold text-[11.5px] text-slate-800 dark:text-white truncate" title={`${item.name} (${item.barcode})`}>
                                 {formatDisplayName(item.name)}
                               </span>
+                              {item.fabric && item.fabric !== 'NONE' && (
+                                <span className="text-[10px] font-normal text-slate-400 dark:text-slate-500 shrink-0">
+                                  {item.fabric}
+                                </span>
+                              )}
                             </div>
                             <div className="text-[10px] font-mono text-slate-400 flex items-center gap-1 truncate">
                               <span>{item.barcode}</span>
@@ -1944,9 +2076,20 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
                       />
                     )}
                     {selectedSizes.length > 0 && (
-                      <span className="text-[10.5px] bg-pink-100 dark:bg-pink-950 text-pink-700 dark:text-pink-300 px-2 py-0.2 rounded-full font-bold">
-                        {selectedSizes.join(', ')}
-                      </span>
+                      <>
+                        <span className="text-[10.5px] bg-pink-100 dark:bg-pink-950 text-pink-700 dark:text-pink-300 px-2 py-0.2 rounded-full font-bold">
+                          {selectedSizes.join(', ')}
+                        </span>
+                        <button
+                          type="button"
+                          tabIndex={-1}
+                          onClick={handleClearSizes}
+                          className="w-5 h-5 rounded-md flex items-center justify-center border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-400 hover:text-rose-600 hover:border-rose-300 transition-colors"
+                          title="Reset selected sizes"
+                        >
+                          <RotateCcw className="w-3 h-3" />
+                        </button>
+                      </>
                     )}
                     {!activeEditProduct && selectedSizes.length === 1 && setVariants.length === 1 && (
                       <button
@@ -2010,94 +2153,131 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
                   })}
                 </div>
 
-                {/* Bunch / Set Breakdown Strip */}
+                {/* Clean, Compact Set Breakdown Table */}
                 {setVariants.length > 1 && (
-                  <div className="mt-2 p-2.5 bg-indigo-50/70 dark:bg-slate-800/80 rounded-xl border border-indigo-200 dark:border-slate-700 space-y-2">
+                  <div className="mt-2 p-2.5 bg-white dark:bg-slate-900 rounded-xl border border-indigo-200/80 dark:border-indigo-900/60 space-y-2 shadow-2xs">
                     <div className="flex items-center justify-between">
-                      <div className="flex items-center space-x-2">
-                        <span className="text-[11px] font-bold text-indigo-900 dark:text-indigo-300 flex items-center gap-1.5">
-                          <Package className="w-3.5 h-3.5 text-indigo-600" />
-                          <span>Set Breakdown ({setVariants.length} Items)</span>
+                      <div className="flex items-center gap-2">
+                        <span className="text-[11px] font-bold text-slate-800 dark:text-slate-100 flex items-center gap-1.5">
+                          <Package className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400" />
+                          <span>Set Breakdown ({setVariants.length} variants)</span>
                         </span>
-                        <span className="text-[10px] bg-indigo-200/80 text-indigo-800 dark:bg-indigo-950 dark:text-indigo-300 font-bold px-2 py-0.2 rounded-full">
+                        <span className="text-[10px] bg-indigo-50 text-indigo-700 dark:bg-indigo-950 dark:text-indigo-300 border border-indigo-200/70 dark:border-indigo-800 font-bold px-2 py-0.2 rounded-full font-mono">
                           Total {setVariants.reduce((sum, v) => sum + (v.quantity || 1), 0)} pcs
                         </span>
                       </div>
-                      <span className="text-[10px] text-slate-500">Set color &amp; qty per piece</span>
+                      <span className="text-[10px] text-slate-400">
+                        Color • Qty • Optional Speed Dial
+                      </span>
                     </div>
 
-                    <div className="overflow-x-auto rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 max-h-44 overflow-y-auto">
-                      <table className="w-full text-xs text-left">
-                        <thead className="bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 font-bold uppercase text-[10px] sticky top-0 z-10">
+                    <div className="overflow-x-auto rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 max-h-48 overflow-y-auto">
+                      <table className="w-full text-xs text-left border-collapse">
+                        <thead className="bg-slate-50 dark:bg-slate-800/90 text-slate-500 dark:text-slate-300 font-bold uppercase text-[9.5px] sticky top-0 z-10 border-b border-slate-200 dark:border-slate-700">
                           <tr>
-                            <th className="py-1 px-2.5 w-16">Size</th>
-                            <th className="py-1 px-2.5">Color</th>
-                            <th className="py-1 px-2.5 w-20 text-center">Qty</th>
-                            <th className="py-1 px-2 text-center w-24">Actions</th>
+                            <th className="py-1 px-2 w-14">Size</th>
+                            <th className="py-1 px-2">Color</th>
+                            <th className="py-1 px-1.5 w-14 text-center">Qty</th>
+                            <th className="py-1 px-2 w-24 text-center">Speed Dial</th>
+                            <th className="py-1 px-2 text-right whitespace-nowrap w-22">Action</th>
                           </tr>
                         </thead>
                         <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
                           {setVariants.map((v) => (
-                            <tr key={v.id} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/50">
-                              <td className="py-1 px-2.5 font-bold font-mono text-indigo-600 dark:text-indigo-400">
-                                <span className="px-1.5 py-0.5 bg-indigo-50 dark:bg-indigo-950/80 rounded border border-indigo-200 dark:border-indigo-800 text-[11px]">
-                                  {v.size || 'No Size'}
+                            <tr key={v.id} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/40">
+                              <td className="py-0.5 px-2 align-middle">
+                                <span className="inline-flex items-center justify-center min-w-[30px] h-6 px-1.5 bg-indigo-50 dark:bg-indigo-950/70 text-indigo-700 dark:text-indigo-300 rounded border border-indigo-200/80 dark:border-indigo-800 font-mono font-bold text-[10.5px] whitespace-nowrap">
+                                  {v.size || '-'}
                                 </span>
                               </td>
-                              <td className="py-1 px-2.5">
-                                <div className="flex items-center space-x-1.5">
+                              <td className="py-0.5 px-2 align-middle">
+                                <div className="flex items-center gap-1.5">
                                   <input
                                     type="text"
+                                    list="variant-quick-colors"
                                     value={v.color}
                                     onChange={(e) => handleVariantColorChange(v.id, e.target.value)}
-                                    placeholder="e.g. Red, Blue"
-                                    className="w-28 px-2 py-0.5 text-xs font-semibold bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded focus:border-indigo-500 focus:outline-none"
+                                    placeholder="Color..."
+                                    className="w-full min-w-[78px] max-w-[112px] h-6 px-1.5 text-[11px] font-medium bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded focus:bg-white dark:focus:bg-slate-900 focus:border-indigo-500 focus:outline-none"
                                   />
-                                  <div className="hidden sm:flex items-center space-x-1">
-                                    {QUICK_COLORS.slice(0, 5).map(qc => (
+                                  <div className="hidden sm:flex items-center gap-1 shrink-0">
+                                    {[
+                                      { name: 'Red', hex: '#EF4444', border: 'border-black/15' },
+                                      { name: 'Blue', hex: '#3B82F6', border: 'border-black/15' },
+                                      { name: 'Pink', hex: '#EC4899', border: 'border-black/15' },
+                                      { name: 'Yellow', hex: '#EAB308', border: 'border-black/15' },
+                                      { name: 'Green', hex: '#22C55E', border: 'border-black/15' },
+                                      { name: 'Orange', hex: '#F97316', border: 'border-black/15' },
+                                      { name: 'Purple', hex: '#A855F7', border: 'border-black/15' },
+                                      { name: 'White', hex: '#FFFFFF', border: 'border-slate-300 dark:border-slate-500' },
+                                      { name: 'Black', hex: '#1E293B', border: 'border-black/20' }
+                                    ].map(qc => (
                                       <button
-                                        key={qc}
+                                        key={qc.name}
                                         type="button"
-                                        onClick={() => handleVariantColorChange(v.id, qc)}
-                                        className={`text-[9px] px-1.5 py-0.5 rounded border transition-colors ${
-                                          v.color.toLowerCase() === qc.toLowerCase()
-                                            ? 'bg-indigo-600 text-white border-indigo-600 font-bold'
-                                            : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400 border-slate-200 dark:border-slate-700 hover:bg-slate-200'
+                                        tabIndex={-1}
+                                        onClick={() => handleVariantColorChange(v.id, qc.name)}
+                                        title={qc.name}
+                                        style={{ backgroundColor: qc.hex }}
+                                        className={`w-3 h-3 rounded-full transition-transform hover:scale-110 shrink-0 ${
+                                          v.color.toLowerCase() === qc.name.toLowerCase()
+                                            ? 'ring-2 ring-offset-1 ring-indigo-600 dark:ring-offset-slate-900 scale-110'
+                                            : `opacity-80 hover:opacity-100 border ${qc.border}`
                                         }`}
-                                      >
-                                        {qc}
-                                      </button>
+                                      />
                                     ))}
                                   </div>
                                 </div>
                               </td>
-                              <td className="py-1 px-2.5 text-center">
+                              <td className="py-0.5 px-1.5 text-center align-middle">
                                 <input
                                   type="number"
                                   min="1"
                                   value={v.quantity}
                                   onFocus={(e) => e.currentTarget.select()}
                                   onChange={(e) => handleVariantQtyChange(v.id, parseInt(e.target.value) || 1)}
-                                  className="w-14 px-1 py-0.5 text-xs font-bold font-mono text-center bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded"
+                                  className="w-12 h-6 px-1 text-[11px] font-bold font-mono text-center bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded focus:bg-white dark:focus:bg-slate-900 focus:border-indigo-500 focus:outline-none"
                                 />
                               </td>
-                              <td className="py-1 px-2 text-center">
-                                <div className="flex items-center justify-center space-x-1">
+                              <td className="py-0.5 px-2 align-middle">
+                                <input
+                                  ref={(el) => { variantSpeedDialInputRefs.current[v.id] = el; }}
+                                  type="text"
+                                  value={v.speed_dial_code || ''}
+                                  onChange={(e) => handleVariantSpeedDialChange(v.id, e.target.value)}
+                                  onBlur={() => validateSingleVariantSpeedDial(v.id, v.speed_dial_code || '', setVariants)}
+                                  placeholder="Optional"
+                                  className={`w-full h-6 px-1.5 text-[10.5px] font-mono font-bold uppercase text-center rounded border focus:outline-none ${
+                                    variantSpeedDialErrors[v.id]
+                                      ? 'bg-rose-50 dark:bg-rose-950/40 border-rose-500 text-rose-700 dark:text-rose-300'
+                                      : 'bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700 focus:bg-white dark:focus:bg-slate-900 focus:border-indigo-500'
+                                  }`}
+                                />
+                                {variantSpeedDialErrors[v.id] && (
+                                  <div className="text-[9px] text-rose-600 dark:text-rose-400 font-semibold leading-tight mt-0.5 truncate max-w-[100px]" title={variantSpeedDialErrors[v.id]}>
+                                    {variantSpeedDialErrors[v.id]}
+                                  </div>
+                                )}
+                              </td>
+                              <td className="py-0.5 px-2 text-right align-middle whitespace-nowrap">
+                                <div className="inline-flex items-center justify-end gap-1 whitespace-nowrap">
                                   <button
                                     type="button"
+                                    tabIndex={-1}
                                     onClick={() => handleAddVariantRowForSize(v.size)}
-                                    className="px-1.5 py-0.5 text-[9.5px] font-bold text-indigo-600 hover:text-indigo-800 dark:text-indigo-400 bg-indigo-50 dark:bg-indigo-950 rounded border border-indigo-200 dark:border-indigo-800"
-                                    title="Add another piece/color for this size"
+                                    className="h-6 px-1.5 text-[10px] font-bold text-indigo-700 hover:text-white dark:text-indigo-300 bg-indigo-50 hover:bg-indigo-600 dark:bg-indigo-950/70 dark:hover:bg-indigo-600 rounded border border-indigo-200 dark:border-indigo-800 whitespace-nowrap transition-colors inline-flex items-center"
+                                    title="Add another color for this size"
                                   >
                                     + Color
                                   </button>
                                   <button
                                     type="button"
+                                    tabIndex={-1}
                                     onClick={() => handleRemoveVariantRow(v.id)}
-                                    className="p-0.5 text-slate-400 hover:text-rose-600 rounded"
-                                    title="Remove this item"
+                                    className="w-6 h-6 inline-flex items-center justify-center text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40 rounded transition-colors"
+                                    title="Remove variant"
                                   >
-                                    <X className="w-3.5 h-3.5" />
+                                    <X className="w-3 h-3" />
                                   </button>
                                 </div>
                               </td>
@@ -2106,6 +2286,11 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
                         </tbody>
                       </table>
                     </div>
+                    <datalist id="variant-quick-colors">
+                      {QUICK_COLORS.map(qc => (
+                        <option key={qc} value={qc} />
+                      ))}
+                    </datalist>
                   </div>
                 )}
               </div>
@@ -2194,24 +2379,30 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
                   </div>
 
                   <div>
-                    <div className="h-5 flex items-center mb-1">
+                    <div className="h-5 flex items-center justify-between mb-1">
                       <label className="font-bold text-slate-700 dark:text-slate-200 text-[11px]">
                         Speed Dial
                       </label>
+                      {isMultiSizeActive && (
+                        <span className="text-[9.5px] font-bold text-indigo-600 dark:text-indigo-400">
+                          Per-row ↑
+                        </span>
+                      )}
                     </div>
                     <div className="flex items-center gap-1.5 h-7">
                       <input
                         type="checkbox"
                         tabIndex={-1}
-                        checked={formData.is_speed_dial}
+                        disabled={isMultiSizeActive}
+                        checked={isMultiSizeActive ? false : formData.is_speed_dial}
                         onChange={(e) => setFormData({ ...formData, is_speed_dial: e.target.checked })}
-                        className="w-3.5 h-3.5 text-pink-600 rounded border-slate-300 shrink-0"
+                        className="w-3.5 h-3.5 text-pink-600 rounded border-slate-300 shrink-0 disabled:opacity-40"
                       />
                       <input
                         type="text"
-                        placeholder="#1 / M1"
-                        value={formData.speed_dial_code}
-                        disabled={!formData.is_speed_dial}
+                        placeholder={isMultiSizeActive ? 'Use table ↑' : '#1 / M1'}
+                        value={isMultiSizeActive ? '' : formData.speed_dial_code}
+                        disabled={isMultiSizeActive || !formData.is_speed_dial}
                         onChange={(e) => setFormData({ ...formData, speed_dial_code: e.target.value.toUpperCase() })}
                         className="w-full h-7 px-2 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg font-mono text-[11px] uppercase disabled:opacity-40"
                       />

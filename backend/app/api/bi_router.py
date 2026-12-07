@@ -1137,16 +1137,30 @@ def get_subcategory_products(
             sleeve = "3/4th Sleeves"
 
         styles = []
-        if "FNY" in fab or "FANCY" in full_text:
+        fab_tokens = [t.strip() for t in fab.split(",") if t.strip() and t.strip() != "NONE"]
+        if "FNY" in fab_tokens or "FNY" in fab or "FANCY" in full_text:
             styles.append("Fancy")
-        if "BTN" in fab or "BUTTON" in full_text:
+        if "BTN" in fab_tokens or "BTN" in fab or "BUTTON" in full_text:
             styles.append("Button")
-        if "R/N" in fab or "RN" in fab or "ROUND NECK" in full_text:
+        if "R/N" in fab_tokens or "RN" in fab_tokens or "R/N" in fab or "ROUND NECK" in full_text:
             styles.append("Round Neck")
-        if "COLLAR" in full_text or bool(re.search(r'\bCOL\b', full_text)) or "COL" in fab:
+        if "COL" in fab_tokens or "COLLAR" in full_text or bool(re.search(r'\bCOL\b', full_text)):
             styles.append("Collar")
+        if "HD" in fab_tokens or bool(re.search(r'\bHD\b', full_text)) or "HOODIE" in full_text:
+            styles.append("Hoodie")
+        if "SKM" in fab_tokens or bool(re.search(r'\bSKM\b', full_text)) or "SKIRT MIDI" in full_text:
+            styles.append("Skirt Midi")
+        if "TP" in fab_tokens or bool(re.search(r'\bTP\b', full_text)) or "TOP PANT" in full_text:
+            styles.append("Top Pant")
         if "JACKET" in full_text:
             styles.append("With Jacket")
+
+        # Include any custom short codes stored in product.fabric
+        sleeve_tokens = {"F/S", "H/S", "C/S", "3/4"}
+        known_style_tokens = {"FNY", "BTN", "R/N", "RN", "COL", "HD", "SKM", "TP"}
+        for tok in fab_tokens:
+            if tok not in sleeve_tokens and tok not in known_style_tokens and tok not in styles:
+                styles.append(tok)
 
         style_str = ", ".join(styles) if styles else "Regular"
         return sleeve, style_str

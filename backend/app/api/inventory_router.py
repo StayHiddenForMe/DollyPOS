@@ -1,6 +1,6 @@
 from fastapi import APIRouter, Depends, HTTPException, Query, UploadFile, File, Response
 from sqlalchemy.orm import Session, joinedload
-from sqlalchemy import or_, and_, desc, asc, func, case
+from sqlalchemy import or_, and_, desc, asc, func, case, text
 from typing import List, Optional
 from datetime import datetime
 import io
@@ -293,6 +293,147 @@ def get_inventory_colors(db: Session = Depends(get_db)):
     cleaned = sorted(list(set(c[0].strip() for c in raw_colors if c[0] and c[0].strip())))
     return cleaned
 
+def _adjacent_swap_variants(query_str: str, limit: int = 6) -> List[str]:
+    """Generates single adjacent-letter transposition variants (e.g. 'Tse' -> ['Ste', 'Tes'])."""
+    q = query_str.strip()
+    if len(q) < 3 or len(q) > 16 or not any(ch.isalpha() for ch in q):
+        return []
+    variants = []
+    seen = {q.lower()}
+    for i in range(len(q) - 1):
+        if q[i].lower() == q[i + 1].lower():
+            continue
+        swapped = q[:i] + q[i + 1] + q[i] + q[i + 2:]
+        low = swapped.lower()
+        if low not in seen:
+            seen.add(low)
+            variants.append(swapped)
+            if len(variants) >= limit:
+                break
+    return variants
+
+
+@router.get("/similar", response_model=List[ProductOut])
+def search_similar_products(
+    q: str = Query("", description="Optional product name query"),
+    purchase_price: Optional[float] = Query(None, ge=0),
+    selling_price: Optional[float] = Query(None, ge=0),
+    category_id: Optional[int] = Query(None),
+    limit: int = Query(8, ge=1, le=20),
+    db: Session = Depends(get_db)
+):
+    """
+    Finds similar active products matching Name (including typo tolerance) and/or Price closeness.
+    Ranks exact & closest price matches first when Purchase/Selling Price is provided.
+    """
+    clean_q = (q or "").strip()
+    has_name = len(clean_q) >= 2
+    has_sell = selling_price is not None and selling_price > 0
+    has_buy = purchase_price is not None and purchase_price > 0
+
+    if not has_name and not has_sell and not has_buy:
+        return []
+
+    is_pg = db.bind is not None and db.bind.dialect.name == "postgresql"
+    if is_pg and has_name and len(clean_q) >= 3:
+        try:
+            db.execute(text("SET LOCAL pg_trgm.word_similarity_threshold = 0.35"))
+        except Exception:
+            pass
+
+    filters = [Product.is_active == True]
+
+    if has_name:
+        s = f"%{clean_q}%"
+        or_clauses = [
+            Product.name.ilike(s),
+            Product.barcode.ilike(f"{clean_q}%"),
+            Product.speed_dial_code.ilike(clean_q),
+            Product.vendor_code.ilike(s),
+            Product.brand.ilike(s),
+            Product.color.ilike(s)
+        ]
+        # Token AND/OR flexibility for multi-word names like "Cotton Frock" matching "Cotton Kids Frock"
+        tokens = [t.strip() for t in clean_q.split() if len(t.strip()) >= 2]
+        if len(tokens) > 1:
+            or_clauses.append(and_(*[Product.name.ilike(f"%{tok}%") for tok in tokens[:4]]))
+
+        if len(clean_q) >= 3 and any(c.isalpha() for c in clean_q):
+            for sw in _adjacent_swap_variants(clean_q):
+                or_clauses.append(Product.name.ilike(f"%{sw}%"))
+            if is_pg:
+                or_clauses.append(Product.name.op("%>")(clean_q))
+
+        filters.append(or_(*or_clauses))
+    else:
+        # Pure price-based similarity when name isn't typed yet
+        price_clauses = []
+        if has_sell:
+            tol_s = max(30.0, selling_price * 0.20)
+            price_clauses.append(and_(Product.selling_price >= max(0.0, selling_price - tol_s), Product.selling_price <= selling_price + tol_s))
+        if has_buy:
+            tol_b = max(25.0, purchase_price * 0.20)
+            price_clauses.append(and_(Product.purchase_price >= max(0.0, purchase_price - tol_b), Product.purchase_price <= purchase_price + tol_b))
+        if price_clauses:
+            filters.append(or_(*price_clauses))
+        if category_id:
+            filters.append(Product.category_id == category_id)
+
+    candidates = (
+        db.query(Product)
+        .options(joinedload(Product.category), joinedload(Product.subcategory))
+        .filter(*filters)
+        .order_by(desc(Product.id))
+        .limit(60)
+        .all()
+    )
+
+    q_lower = clean_q.lower()
+    tokens_lower = [t.lower() for t in clean_q.split() if len(t) >= 2]
+
+    def score_candidate(p: Product):
+        p_name = (p.name or "").lower()
+        # Name closeness tier: 0 exact, 1 prefix, 2 substring, 3 all tokens, 4 fuzzy
+        if has_name:
+            if p_name == q_lower:
+                name_tier = 0
+            elif p_name.startswith(q_lower):
+                name_tier = 1
+            elif q_lower in p_name:
+                name_tier = 2
+            elif tokens_lower and all(tok in p_name for tok in tokens_lower):
+                name_tier = 3
+            else:
+                name_tier = 4
+        else:
+            name_tier = 0
+
+        # Price closeness distance (smaller = closer)
+        price_dist = 0.0
+        if has_sell:
+            price_dist += abs((p.selling_price or 0.0) - selling_price) * 1.2
+        if has_buy:
+            price_dist += abs((p.purchase_price or 0.0) - purchase_price)
+
+        cat_penalty = 0 if (not category_id or p.category_id == category_id) else 1
+        # When price is entered, sort closest price match first within reasonable name relevance
+        if has_sell or has_buy:
+            exact_price_bucket = 0 if price_dist < 1.0 else (1 if price_dist <= 25.0 else 2)
+            return (exact_price_bucket, round(price_dist, 2), name_tier, cat_penalty, -p.id)
+        return (name_tier, cat_penalty, -p.id)
+
+    candidates.sort(key=score_candidate)
+    top_items = candidates[:limit]
+
+    results = []
+    for p in top_items:
+        p_out = ProductOut.model_validate(p)
+        p_out.category_name = p.category.name if p.category else None
+        p_out.subcategory_name = p.subcategory.name if p.subcategory else None
+        results.append(p_out)
+    return results
+
+
 @router.get("", response_model=ProductSearchResult)
 def list_products(
     page: int = 1,
@@ -307,22 +448,40 @@ def list_products(
     db: Session = Depends(get_db)
 ):
     filters = [Product.is_active == True]
+    clean_q = (search or "").strip()
+    is_pg = db.bind is not None and db.bind.dialect.name == "postgresql"
+    has_alpha = any(ch.isalpha() for ch in clean_q)
+    use_fuzzy = len(clean_q) >= 3 and has_alpha
+    swap_variants = _adjacent_swap_variants(clean_q) if use_fuzzy else []
 
-    if search:
-        s = f"%{search}%"
-        filters.append(
-            or_(
-                Product.barcode.ilike(s),
-                Product.speed_dial_code.ilike(s),
-                Product.sku.ilike(s),
-                Product.name.ilike(s),
-                Product.manufacture_code.ilike(s),
-                Product.vendor_code.ilike(s),
-                Product.brand.ilike(s),
-                Product.color.ilike(s),
-                Product.size.ilike(s)
-            )
-        )
+    if clean_q:
+        if is_pg and use_fuzzy:
+            try:
+                db.execute(text("SET LOCAL pg_trgm.word_similarity_threshold = 0.35"))
+            except Exception:
+                pass
+
+        s = f"%{clean_q}%"
+        search_clauses = [
+            Product.barcode.ilike(s),
+            Product.speed_dial_code.ilike(s),
+            Product.sku.ilike(s),
+            Product.name.ilike(s),
+            Product.manufacture_code.ilike(s),
+            Product.vendor_code.ilike(s),
+            Product.brand.ilike(s),
+            Product.color.ilike(s),
+            Product.size.ilike(s)
+        ]
+
+        if use_fuzzy:
+            for sw in swap_variants:
+                search_clauses.append(Product.name.ilike(f"%{sw}%"))
+            if is_pg:
+                search_clauses.append(Product.name.op("%>")(clean_q))
+
+        filters.append(or_(*search_clauses))
+
     if category_id:
         filters.append(Product.category_id == category_id)
     if size:
@@ -343,22 +502,69 @@ def list_products(
     order_func = asc if (sort_order or "").lower() == "asc" else desc
     sort_field = (sort_by or "id").lower()
 
-    if sort_field == "name":
-        order_clause = order_func(func.lower(Product.name))
-    elif sort_field == "size":
-        order_clause = order_func(Product.size)
-    elif sort_field in ("cost", "purchase_price"):
-        order_clause = order_func(Product.purchase_price)
-    elif sort_field in ("price", "sell", "selling_price"):
-        order_clause = order_func(Product.selling_price)
-    elif sort_field in ("stock", "stock_quantity"):
-        order_clause = order_func(Product.stock_quantity)
-    elif sort_field == "barcode":
-        order_clause = order_func(Product.barcode)
-    else:
-        order_clause = order_func(Product.id)
+    if clean_q and sort_field == "id":
+        # Accuracy-first ordering: Exact -> Prefix -> Substring -> Typo/Fuzzy similarity
+        swap_cond = or_(*[Product.name.ilike(f"%{sw}%") for sw in swap_variants]) if swap_variants else None
+        rank_whens = [
+            (
+                or_(
+                    Product.barcode == clean_q,
+                    func.upper(Product.speed_dial_code) == clean_q.upper(),
+                    func.upper(Product.sku) == clean_q.upper(),
+                    func.lower(Product.name) == clean_q.lower()
+                ),
+                0
+            ),
+            (
+                or_(
+                    Product.name.ilike(f"{clean_q}%"),
+                    Product.barcode.ilike(f"{clean_q}%"),
+                    Product.speed_dial_code.ilike(f"{clean_q}%")
+                ),
+                1
+            ),
+            (
+                or_(
+                    Product.name.ilike(f"%{clean_q}%"),
+                    Product.vendor_code.ilike(f"%{clean_q}%"),
+                    Product.color.ilike(f"%{clean_q}%"),
+                    Product.size.ilike(f"%{clean_q}%")
+                ),
+                2
+            )
+        ]
+        if swap_cond is not None:
+            rank_whens.append((swap_cond, 3))
 
-    products = query.order_by(order_clause, desc(Product.id)).offset((page - 1) * page_size).limit(page_size).all()
+        accuracy_rank = case(*rank_whens, else_=4)
+        if is_pg and use_fuzzy:
+            products = query.order_by(
+                accuracy_rank.asc(),
+                desc(func.word_similarity(clean_q, Product.name)),
+                desc(Product.id)
+            ).offset((page - 1) * page_size).limit(page_size).all()
+        else:
+            products = query.order_by(
+                accuracy_rank.asc(),
+                desc(Product.id)
+            ).offset((page - 1) * page_size).limit(page_size).all()
+    else:
+        if sort_field == "name":
+            order_clause = order_func(func.lower(Product.name))
+        elif sort_field == "size":
+            order_clause = order_func(Product.size)
+        elif sort_field in ("cost", "purchase_price"):
+            order_clause = order_func(Product.purchase_price)
+        elif sort_field in ("price", "sell", "selling_price"):
+            order_clause = order_func(Product.selling_price)
+        elif sort_field in ("stock", "stock_quantity"):
+            order_clause = order_func(Product.stock_quantity)
+        elif sort_field == "barcode":
+            order_clause = order_func(Product.barcode)
+        else:
+            order_clause = order_func(Product.id)
+
+        products = query.order_by(order_clause, desc(Product.id)).offset((page - 1) * page_size).limit(page_size).all()
 
     items = []
     for p in products:
@@ -480,10 +686,12 @@ def create_multi_size_products(
                 sz = "F SZ"
             elif sz.lower() in ["standard", "none", "nan", "-"]:
                 sz = None
+            sd_raw = (getattr(v, "speed_dial_code", None) or "").strip().upper()
             items_to_create.append({
                 "size": sz,
                 "color": v.color.strip() if (v.color and v.color.strip()) else (payload.color or None),
-                "quantity": v.quantity if (v.quantity and v.quantity > 0) else 1
+                "quantity": v.quantity if (v.quantity and v.quantity > 0) else 1,
+                "speed_dial_code": sd_raw or None
             })
     elif payload.sizes and len(payload.sizes) > 0:
         for sz_raw in payload.sizes:
@@ -510,6 +718,31 @@ def create_multi_size_products(
 
     user_base_barcode = payload.base_barcode.strip() if (payload.base_barcode and payload.base_barcode.strip()) else None
     reserved_batch_barcodes = set()
+    # Pre-validate per-row and batch speed dial codes before inserting
+    has_row_speed_dials = any(item.get("speed_dial_code") for item in items_to_create)
+    reserved_batch_speed_dials = set()
+    for idx, item in enumerate(items_to_create):
+        seq = idx + 1
+        candidate_sd = item.get("speed_dial_code")
+        if not candidate_sd and not has_row_speed_dials and payload.speed_dial_code and payload.speed_dial_code.strip():
+            candidate_sd = f"{payload.speed_dial_code.strip().upper()}-{seq}"
+        if candidate_sd:
+            if candidate_sd in reserved_batch_speed_dials:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"Duplicate Speed Dial '{candidate_sd}' inside variant rows."
+                )
+            dup_sd = db.query(Product).filter(
+                Product.is_active == True,
+                func.upper(Product.speed_dial_code) == candidate_sd
+            ).first()
+            if dup_sd:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"Speed Dial '{candidate_sd}' is already assigned to '{dup_sd.name}'."
+                )
+            reserved_batch_speed_dials.add(candidate_sd)
+        item["resolved_speed_dial_code"] = candidate_sd
 
     for idx, item in enumerate(items_to_create):
         seq = idx + 1
@@ -526,7 +759,7 @@ def create_multi_size_products(
 
         sz_label = item["size"] or "VAR"
         sku_val = f"DLY-{sz_label}-{base_timestamp}-{seq}"
-        speed_code = f"{payload.speed_dial_code}-{seq}" if payload.speed_dial_code else None
+        speed_code = item.get("resolved_speed_dial_code")
 
         prod = Product(
             barcode=barcode_val,
@@ -553,7 +786,7 @@ def create_multi_size_products(
             margin_percent=margin_percent,
             stock_quantity=item["quantity"],
             min_stock_alert=payload.min_stock_alert,
-            is_speed_dial=payload.is_speed_dial,
+            is_speed_dial=bool(speed_code),
             speed_dial_code=speed_code,
             speed_dial_color=payload.speed_dial_color,
             is_active=True

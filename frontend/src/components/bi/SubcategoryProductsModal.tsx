@@ -148,9 +148,14 @@ export const SubcategoryProductsModal: React.FC<SubcategoryProductsModalProps> =
       list = list.filter((p: any) => p.sleeve_type === selectedSleeve);
     }
 
-    // Style filter
+    // Style filter (exact token match so e.g. 'TP' never partially matches unrelated tags)
     if (selectedStyle !== 'ALL') {
-      list = list.filter((p: any) => (p.style_pattern || '').includes(selectedStyle));
+      list = list.filter((p: any) =>
+        (p.style_pattern || '')
+          .split(',')
+          .map((s: string) => s.trim())
+          .includes(selectedStyle)
+      );
     }
 
     // Size filter

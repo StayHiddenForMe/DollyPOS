@@ -43,6 +43,7 @@ class ProductVariantItem(BaseModel):
     size: str
     color: Optional[str] = None
     quantity: int = 1
+    speed_dial_code: Optional[str] = None
 
 class ProductMultiSizeCreate(BaseModel):
     base_barcode: Optional[str] = None

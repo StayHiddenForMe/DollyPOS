@@ -176,6 +176,10 @@ def seed_initial_data():
             "ALTER TABLE invoices ADD COLUMN IF NOT EXISTS exchange_orig_bill_number VARCHAR(50)",
             "UPDATE products SET average_landed_cost = (purchase_price + COALESCE(transportation_cost, 0.0)) WHERE average_landed_cost IS NULL OR average_landed_cost = 0;",
             "UPDATE products SET cgst_percent = ROUND((gst_percent / 2.0)::numeric, 2), sgst_percent = ROUND((gst_percent / 2.0)::numeric, 2) WHERE gst_percent > 0 AND (cgst_percent IS NULL OR cgst_percent = 0);",
+            "CREATE EXTENSION IF NOT EXISTS pg_trgm;",
+            "CREATE INDEX IF NOT EXISTS idx_products_name_trgm ON products USING gin (name gin_trgm_ops);",
+            "CREATE INDEX IF NOT EXISTS idx_products_barcode_trgm ON products USING gin (barcode gin_trgm_ops);",
+            "CREATE INDEX IF NOT EXISTS idx_products_sku_trgm ON products USING gin (sku gin_trgm_ops);",
         ]
         log_main(f"Executing {len(migration_statements)} migration statements...")
         for stmt in migration_statements:
