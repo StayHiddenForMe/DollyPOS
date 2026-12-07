@@ -809,12 +809,21 @@ class BackupService:
                 st = StoreSettings()
                 db.add(st)
                 db.flush()
+            is_sandbox = (getattr(settings, "PORT", 8000) != 8000) or ("sandbox" in (getattr(settings, "DB_NAME", "") or "").lower())
+            sandbox_protected_keys = {
+                "backup_path", "backup_filename_prefix", "backup_destination",
+                "cloud_sync_enabled", "cloud_hub_url", "cloud_sync_status",
+                "google_drive_connected", "google_drive_email", "google_drive_folder_id"
+            }
             for k, val in st_data.items():
                 if hasattr(st, k) and val is not None:
                     # Do not overwrite cloud tokens / secrets if already set locally
                     if k in ["store_id", "store_token", "store_secret", "google_drive_access_token", "google_drive_refresh_token", "google_drive_token_expires_at"]:
                         if getattr(st, k, None):
                             continue
+                    # Never let a live backup import pull sandbox into live backup dirs or cloud sync
+                    if is_sandbox and k in sandbox_protected_keys:
+                        continue
                     setattr(st, k, val)
             db.commit()
 
