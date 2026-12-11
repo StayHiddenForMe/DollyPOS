@@ -14,6 +14,7 @@ from app.models.category import Category
 from app.models.vendor import Vendor
 from app.models.lost_demand import LostDemand, LostDemandStatus, LostDemandUrgency, ProcurementNote
 from app.services.cloud_sync_service import trigger_instant_cloud_sync
+from app.services.inventory_ledger_service import inventory_ledger_service
 
 router = APIRouter(prefix="/procurement", tags=["Procurement & Smart Buying Planner"])
 
@@ -72,7 +73,7 @@ def get_low_stock_procurement_sheet(
             COALESCE(SUM(GREATEST(6, (min_stock_alert * 3) - stock_quantity)), 0) as total_units_needed,
             COALESCE(SUM(GREATEST(6, (min_stock_alert * 3) - stock_quantity) * purchase_price), 0) as total_budget_needed
         FROM products
-        WHERE is_active = TRUE AND stock_quantity <= min_stock_alert;
+        WHERE is_active = TRUE AND min_stock_alert >= 0 AND stock_quantity <= min_stock_alert;
     """)).fetchone()
 
     total_store_low_count = sum_row[0] or 0
@@ -80,7 +81,7 @@ def get_low_stock_procurement_sheet(
     total_store_budget = float(sum_row[2] or 0.0)
 
     # 2. Filtered top critical products (out-of-stock first, lowest stock first)
-    base_filter = [Product.is_active == True, Product.stock_quantity <= Product.min_stock_alert]
+    base_filter = [Product.is_active == True, Product.min_stock_alert >= 0, Product.stock_quantity <= Product.min_stock_alert]
     if search and search.strip():
         s = f"%{search.strip()}%"
         base_filter.append(or_(Product.name.ilike(s), Product.barcode.ilike(s), Product.sku.ilike(s)))
@@ -316,7 +317,7 @@ def get_upcoming_seasonal_buying_checklist(
         ).all()
 
         total_stock = sum(p.stock_quantity for p in matching_prods)
-        low_stock_items = [p for p in matching_prods if p.stock_quantity <= p.min_stock_alert]
+        low_stock_items = [p for p in matching_prods if (p.min_stock_alert if p.min_stock_alert is not None else 3) >= 0 and p.stock_quantity <= p.min_stock_alert]
 
         checklist.append({
             "event_name": ev["name"],
@@ -635,6 +636,8 @@ class QuickRestockRequest(BaseModel):
     selling_price: Optional[float] = None
     mrp: Optional[float] = None
     note_id: Optional[int] = None
+    save_as_new_batch: bool = False
+    mute_old_batch: bool = True
 
 
 @router.post("/quick-restock")
@@ -644,8 +647,8 @@ def quick_restock_product(
     current_user: User = Depends(get_current_user)
 ):
     """
-    Directly adds restocked quantity to a product's inventory in the database,
-    and optionally updates purchase price, selling price, and MRP.
+    Directly adds restocked quantity to a product's inventory (with Moving AVCO),
+    or creates a separate New Barcode Batch when selling price changed.
     """
     if req.add_quantity <= 0:
         raise HTTPException(status_code=400, detail="Restock quantity must be greater than 0")
@@ -654,14 +657,101 @@ def quick_restock_product(
     if not product:
         raise HTTPException(status_code=404, detail="Product not found")
 
-    product.stock_quantity += req.add_quantity
-    if req.purchase_price is not None and req.purchase_price >= 0:
-        product.purchase_price = req.purchase_price
-    if req.selling_price is not None and req.selling_price >= 0:
-        product.selling_price = req.selling_price
-    if req.mrp is not None and req.mrp >= 0:
-        product.mrp = req.mrp
-    product.updated_at = datetime.utcnow()
+    old_purchase = float(product.purchase_price or 0.0)
+    old_sell = float(product.selling_price or 0.0)
+    old_mrp = float(product.mrp or 0.0)
+    transport_cost = float(getattr(product, "transportation_cost", 0.0) or 0.0)
+
+    new_purchase = float(req.purchase_price) if (req.purchase_price is not None and req.purchase_price >= 0) else old_purchase
+    new_sell = float(req.selling_price) if (req.selling_price is not None and req.selling_price >= 0) else old_sell
+
+    saved_product = product
+    saved_as_new = False
+
+    if req.save_as_new_batch:
+        from app.api.inventory_router import generate_next_daily_barcode
+        new_barcode = generate_next_daily_barcode(db)
+        new_sku = f"DLY-{int(datetime.utcnow().timestamp() * 1000) % 1000000}"
+        landed = new_purchase + transport_cost
+        margin = round(((new_sell - landed) / landed) * 100, 2) if landed > 0 and new_sell > 0 else float(product.margin_percent or 0.0)
+        new_mrp = float(req.mrp) if (req.mrp is not None and req.mrp >= 0) else new_sell
+
+        new_prod = Product(
+            barcode=new_barcode,
+            sku=new_sku,
+            manufacture_code=product.manufacture_code,
+            vendor_code=product.vendor_code,
+            name=product.name,
+            category_id=product.category_id,
+            subcategory_id=product.subcategory_id,
+            brand=product.brand,
+            gender=product.gender,
+            age_group=product.age_group,
+            size=product.size,
+            color=product.color,
+            fabric=product.fabric,
+            season=product.season,
+            tags=product.tags,
+            description=product.description,
+            purchase_price=new_purchase,
+            transportation_cost=transport_cost,
+            average_landed_cost=landed,
+            selling_price=new_sell,
+            mrp=new_mrp,
+            gst_percent=product.gst_percent,
+            cgst_percent=product.cgst_percent,
+            sgst_percent=product.sgst_percent,
+            margin_percent=margin,
+            stock_quantity=0,
+            min_stock_alert=product.min_stock_alert if (product.min_stock_alert is not None and product.min_stock_alert >= 0) else 3,
+            damaged_quantity=0,
+            location_shelf=product.location_shelf,
+            is_speed_dial=False,
+            speed_dial_code=None,
+            speed_dial_color=product.speed_dial_color,
+            is_active=True,
+            created_at=datetime.utcnow(),
+            updated_at=datetime.utcnow()
+        )
+        db.add(new_prod)
+        db.flush()
+
+        movement = inventory_ledger_service.record_purchase_inward(
+            db=db,
+            product=new_prod,
+            quantity=req.add_quantity,
+            unit_cost_price=new_purchase,
+            allocated_freight=transport_cost,
+            purchase_number=None,
+            user_id=current_user.id
+        )
+        movement.reason = f"Planner Quick Batch (+{req.add_quantity} pcs from {product.barcode})"
+        if req.mute_old_batch:
+            product.min_stock_alert = -1
+            product.updated_at = datetime.utcnow()
+        saved_product = new_prod
+        saved_as_new = True
+    else:
+        movement = inventory_ledger_service.record_purchase_inward(
+            db=db,
+            product=product,
+            quantity=req.add_quantity,
+            unit_cost_price=new_purchase,
+            allocated_freight=transport_cost,
+            purchase_number=None,
+            user_id=current_user.id
+        )
+        movement.reason = f"Planner Quick Restock (+{req.add_quantity} pcs)"
+        if req.selling_price is not None and req.selling_price >= 0:
+            product.selling_price = req.selling_price
+            if req.mrp is None and (old_mrp <= 0 or abs(old_mrp - old_sell) < 0.01):
+                product.mrp = req.selling_price
+        if req.mrp is not None and req.mrp >= 0:
+            product.mrp = req.mrp
+        if new_purchase + transport_cost > 0 and product.selling_price > 0:
+            eff_cost = float(product.average_landed_cost or (new_purchase + transport_cost))
+            product.margin_percent = round(((product.selling_price - eff_cost) / eff_cost) * 100, 2)
+        product.updated_at = datetime.utcnow()
 
     # If a specific note_id is provided, mark it COMPLETED
     if req.note_id:
@@ -681,11 +771,86 @@ def quick_restock_product(
         n.updated_at = datetime.utcnow()
 
     db.commit()
-    db.refresh(product)
+    db.refresh(saved_product)
+    trigger_instant_cloud_sync()
     return {
         "success": True,
-        "message": f"Successfully restocked +{req.add_quantity} units of '{product.name}'. New stock: {product.stock_quantity}",
-        "product_id": product.id,
-        "new_stock": product.stock_quantity
+        "saved_as_new_batch": saved_as_new,
+        "message": (
+            f"Created New Price Batch '{saved_product.name}' ({saved_product.barcode}) with +{req.add_quantity} pcs."
+            if saved_as_new
+            else f"Successfully restocked +{req.add_quantity} units of '{product.name}'. New stock: {product.stock_quantity}"
+        ),
+        "product_id": saved_product.id,
+        "barcode": saved_product.barcode,
+        "new_stock": saved_product.stock_quantity
     }
 
+@router.patch("/products/{product_id}/mute-alert")
+def mute_product_low_stock_alert(
+    product_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    """Hides a product from Low Stock Buying Sheet & Alerts while keeping it active in Inventory and Billing."""
+    product = db.query(Product).filter(Product.id == product_id, Product.is_active == True).first()
+    if not product:
+        raise HTTPException(status_code=404, detail="Active product not found")
+    product.min_stock_alert = -1
+    product.updated_at = datetime.utcnow()
+    db.commit()
+    trigger_instant_cloud_sync()
+    return {"success": True, "product_id": product.id, "min_stock_alert": product.min_stock_alert}
+
+
+@router.patch("/products/{product_id}/unmute-alert")
+def unmute_product_low_stock_alert(
+    product_id: int,
+    min_stock_alert: int = 3,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    """Restores Low Stock / Reorder alert tracking on a previously dismissed product."""
+    product = db.query(Product).filter(Product.id == product_id, Product.is_active == True).first()
+    if not product:
+        raise HTTPException(status_code=404, detail="Active product not found")
+    product.min_stock_alert = max(1, int(min_stock_alert or 3))
+    product.updated_at = datetime.utcnow()
+    db.commit()
+    trigger_instant_cloud_sync()
+    return {"success": True, "product_id": product.id, "min_stock_alert": product.min_stock_alert}
+
+
+@router.get("/dismissed-alerts")
+def get_dismissed_low_stock_products(
+    limit: int = 200,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    """Lists active products whose Low Stock / Reorder alert is muted (min_stock_alert < 0)."""
+    muted_count = db.query(func.count(Product.id)).filter(
+        Product.is_active == True,
+        Product.min_stock_alert < 0
+    ).scalar() or 0
+    prods = db.query(Product).filter(
+        Product.is_active == True,
+        Product.min_stock_alert < 0
+    ).order_by(desc(Product.updated_at)).limit(limit).all()
+
+    return {
+        "total_count": muted_count,
+        "items": [
+            {
+                "product_id": p.id,
+                "name": p.name,
+                "barcode": p.barcode,
+                "size": p.size or "",
+                "color": p.color or "",
+                "current_stock": p.stock_quantity,
+                "purchase_price": p.purchase_price,
+                "selling_price": p.selling_price,
+                "vendor_code": p.vendor_code or ""
+            }
+            for p in prods
+        ]
+    }

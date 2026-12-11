@@ -5,10 +5,37 @@ export interface VersionRelease {
   highlights: string[];
 }
 
-export const APP_VERSION = 'v2.5.0';
-export const RELEASE_DATE = '2026-11-27';
+export const APP_VERSION = 'v2.7.0';
+export const RELEASE_DATE = '2026-12-11';
 
 export const VERSION_HISTORY: VersionRelease[] = [
+  {
+    version: 'v2.7.0',
+    date: '2026-12-11',
+    title: 'Smart Price-Change Barcode Guard & Streamlined Quick Restock',
+    highlights: [
+      'Smart Price-Change Guard in Quick Restock (Inventory & Buying Planner): Automatically detects when Selling Price changes on restock and warns about old shelf barcode tags, offering 1-click "Save as New Barcode Batch" (fresh 890 barcode keeping old price batch untouched) or "Update Existing & Re-Tag Shelf Stock"',
+      'Moving AVCO Ledger Integration in Buying & Demand Planner Quick Restock: Quick restocks from Low Stock Buying Sheet & Buying Notes now update Moving AVCO cost and inventory movement logs automatically',
+      'Removed MRP Input Clutter in Buying Planner Quick Restock: Simplified modal down to Cost Price (₹) and Selling Price (₹) while keeping MRP synced automatically for barcode sticker printing',
+      'Smart Low-Stock Dismissal & Muted Alerts Manager: Saving a New Barcode Batch automatically hides the old price batch from Low Stock alerts while keeping old barcodes 100% billable; Buying & Demand Planner also supports 1-click Dismiss and Restore Alerts anytime'
+    ]
+  },
+  {
+    version: 'v2.6.0',
+    date: '2026-12-11',
+    title: 'Live Product Workspace, Fuzzy Search, Product ID Cards, 2-Column Bill Lookup & Post-Bill Settlement Engine',
+    highlights: [
+      'Split Live Inventory & Quick Restock AVCO Studio: Side-by-side Live Catalog & Similar Stocks panel inside Add Product with price-aware similarity matching, 1-click barcode tag queueing, style short-code hints, and direct Quick Restock (+Stock) with Moving AVCO recalculation',
+      'Compact Set Breakdown & Auto-Synced Quantities: Multi-size builder with per-variant Speed Dials (live duplicate checks), expanded 9-color swatches, Size Reset button, and live sync from upper Quantity (Pcs) while preserving manual row overrides',
+      'Field Locks, Fast Tab Navigation & New Short Codes: Icon-only persistent locks (Category, Vendor, Transport, Min Alert, Sizes, Season), text-field Tab jumping across Product Form & Checkout, plus BTN (Button), COL (Collar), HD (Hoodie), SKM (Skirt Midi), and TP (Top Pant) short codes',
+      'Typo-Tolerant Fuzzy Catalog Search: Exact and prefix matches rank first followed automatically by PostgreSQL trigram fuzzy suggestions without sacrificing sub-millisecond speed',
+      'Smart Cash Bill UPI QR Suppression & Custom Item Margin Engine: Hides UPI QR on Cash/Card/Khata receipts (shown only on UPI & SPLIT); Custom Item (F3) now captures optional Buying Price for exact P&L COGS and auto-fills unfound scan/search text',
+      'Product ID Card & 2-Column View Bill Lost-Tag Lookup: Click any product row in Inventory or any sold item inside View Bill to inspect a full Product ID Card (live stock, barcode copy, AVCO cost, GST, sold bill context)',
+      'Instant Partial Bill Search & One-Click Clear Date: Live debounced search across partial bill digits (001, 1207), phones, customer names, and returns; Calendar Picker now supports 1-click Clear Date & immediate refresh',
+      'Post-Bill Bargain Settlement & Late Customer Linking: Adjust billed vs collected amount cleanly (reconciling Trade Discount, Net Revenue, Cash/UPI drawer, and Khata), attach or update Customer Name & Mobile after billing, and format Bill Audit notes cleanly',
+      'Compact Responsive KPI Cards & Sandbox Restore Safety: Auto-compact Indian currency formatting (K, L, Cr) preventing minus-sign wrapping across pinned sidebars, plus sandbox isolation protection during backup restores'
+    ]
+  },
   {
     version: 'v2.5.0',
     date: '2026-11-27',

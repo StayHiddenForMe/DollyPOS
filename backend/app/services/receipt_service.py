@@ -67,6 +67,9 @@ class ReceiptService:
             clean_name = re.sub(r'\{[^}]*\}', '', item.item_name or '')
             clean_name = re.sub(r'\s+', ' ', clean_name).strip() or item.item_name
             items.append({
+                "product_id": item.product_id,
+                "is_unlisted": bool(getattr(item, 'is_unlisted', False)),
+                "sku": item.sku or "",
                 "item_name": clean_name,
                 "barcode": item.barcode or "",
                 "size": item.size or "",
@@ -84,8 +87,10 @@ class ReceiptService:
             })
 
         show_upi_qr = getattr(store_settings, 'show_upi_qr_on_bill', True) if store_settings else True
+        raw_mode = invoice.payment_mode.value if hasattr(invoice.payment_mode, 'value') else str(invoice.payment_mode)
+        qr_eligible_mode = str(raw_mode).upper() in ("UPI", "SPLIT")
         qr_info = None
-        if not is_gift_receipt and invoice.grand_total > 0 and show_upi_qr:
+        if not is_gift_receipt and invoice.grand_total > 0 and show_upi_qr and qr_eligible_mode:
             qr_info = upi_service.generate_upi_qr_base64(
                 upi_id=upi_id,
                 merchant_name=shop_name,

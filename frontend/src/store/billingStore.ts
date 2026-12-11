@@ -29,7 +29,7 @@ interface BillingState {
   
   // Actions
   addItem: (product: Product | any, quantity?: number) => void;
-  addUnlistedItem: (name: string, price: number, quantity?: number) => void;
+  addUnlistedItem: (name: string, price: number, quantity?: number, costPrice?: number) => void;
   updateQuantity: (cartItemId: string, newQty: number) => void;
   updateItemPrice: (cartItemId: string, newPrice: number) => void;
   updateItemDiscount: (cartItemId: string, discount: number) => void;
@@ -175,19 +175,20 @@ export const useBillingStore = create<BillingState>((set, get) => ({
     });
   },
 
-  addUnlistedItem: (name: string, price: number, quantity = 1) => {
+  addUnlistedItem: (name: string, price: number, quantity = 1, costPrice = 0) => {
     playBeepSuccess();
     set(state => {
       const activeIndex = state.tabs.findIndex(t => t.id === state.activeTabId);
       if (activeIndex === -1) return state;
 
       const currentTab = state.tabs[activeIndex];
+      const safeCost = Number.isFinite(costPrice) && costPrice >= 0 ? costPrice : 0;
       const newItem: CartItem = {
         cart_item_id: `unlisted-${Date.now()}`,
         item_name: name || 'Custom Item',
         quantity: quantity,
         unit_price: price,
-        cost_price: 0,
+        cost_price: safeCost,
         discount_amount: 0,
         tax_percent: 0,
         tax_amount: 0,

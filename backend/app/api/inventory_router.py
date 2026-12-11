@@ -215,6 +215,21 @@ def generate_next_daily_barcode(db: Session, reserved_codes: Optional[set] = Non
     return candidate
 
 
+@router.get("/item/{product_id}", response_model=ProductOut)
+def get_product_by_id(product_id: int, db: Session = Depends(get_db)):
+    """Fetches a single product ID Card payload (works for historical bill lookups even if later deactivated)."""
+    p = db.query(Product).options(
+        joinedload(Product.category),
+        joinedload(Product.subcategory)
+    ).filter(Product.id == product_id).first()
+    if not p:
+        raise HTTPException(status_code=404, detail="Product not found")
+    p_out = ProductOut.model_validate(p)
+    p_out.category_name = p.category.name if p.category else None
+    p_out.subcategory_name = p.subcategory.name if p.subcategory else None
+    return p_out
+
+
 @router.get("/next-barcode")
 def get_next_barcode_endpoint(db: Session = Depends(get_db)):
     """Returns the next available 12-digit barcode for today (890 + YYMMDD + SSS)."""
@@ -489,6 +504,7 @@ def list_products(
     if color:
         filters.append(Product.color.ilike(f"%{color}%"))
     if low_stock_only:
+        filters.append(Product.min_stock_alert >= 0)
         filters.append(Product.stock_quantity <= Product.min_stock_alert)
 
     # Ultra-fast indexed count on 100,000+ items without eager joins

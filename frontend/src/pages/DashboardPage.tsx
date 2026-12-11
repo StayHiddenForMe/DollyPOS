@@ -413,7 +413,16 @@ export const DashboardPage: React.FC = () => {
                         setCustomStartDate(s);
                         setCustomEndDate(e);
                       }}
-                      onApply={() => fetchDashboardMetrics('CUSTOM', customStartDate, customEndDate)}
+                      onApply={(s, e) => {
+                        const start = s ?? customStartDate;
+                        const end = e ?? customEndDate;
+                        if (!start) {
+                          setSelectedRange('1M');
+                          fetchDashboardMetrics('1M');
+                        } else {
+                          fetchDashboardMetrics('CUSTOM', start, end);
+                        }
+                      }}
                       loading={loading}
                       showApplyButton={true}
                       compact={true}

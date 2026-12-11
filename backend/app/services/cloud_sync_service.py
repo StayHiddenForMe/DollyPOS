@@ -174,7 +174,7 @@ class CloudSyncService:
         # Low Stock Alerts (top 10 items)
         low_stock_query = (
             db.query(Product.id, Product.name, Product.stock_quantity, Product.min_stock_alert, Product.barcode)
-            .filter(Product.is_active == True, Product.stock_quantity <= Product.min_stock_alert)
+            .filter(Product.is_active == True, Product.min_stock_alert >= 0, Product.stock_quantity <= Product.min_stock_alert)
             .order_by(Product.stock_quantity.asc())
             .limit(10)
             .all()
@@ -193,6 +193,7 @@ class CloudSyncService:
         # Low stock count total
         low_stock_count = db.query(Product).filter(
             Product.is_active == True,
+            Product.min_stock_alert >= 0,
             Product.stock_quantity <= Product.min_stock_alert
         ).count()
 
@@ -266,8 +267,8 @@ class CloudSyncService:
                 "selling_price": round(float(p.selling_price or 0.0), 2),
                 "mrp": round(float(p.mrp or p.selling_price or 0.0), 2),
                 "purchase_price": round(float(p.purchase_price or 0.0), 2),
-                "min_stock": p.min_stock_alert or 3,
-                "is_low_stock": (p.stock_quantity or 0) <= (p.min_stock_alert or 3)
+                "min_stock": p.min_stock_alert if p.min_stock_alert is not None else 3,
+                "is_low_stock": (p.min_stock_alert if p.min_stock_alert is not None else 3) >= 0 and (p.stock_quantity or 0) <= (p.min_stock_alert if p.min_stock_alert is not None else 3)
             })
 
         return {
@@ -505,7 +506,7 @@ class CloudSyncService:
         # 5. Planner
         lows = (
             db.query(Product)
-            .filter(Product.is_active == True, Product.stock_quantity <= Product.min_stock_alert)
+            .filter(Product.is_active == True, Product.min_stock_alert >= 0, Product.stock_quantity <= Product.min_stock_alert)
             .order_by(Product.stock_quantity.asc())
             .limit(100)
             .all()

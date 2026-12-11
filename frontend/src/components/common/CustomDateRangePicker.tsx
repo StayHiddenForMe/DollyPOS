@@ -17,7 +17,7 @@ export interface CustomDateRangePickerProps {
   startDate: string; // 'YYYY-MM-DD'
   endDate: string;   // 'YYYY-MM-DD'
   onChange: (startDate: string, endDate: string) => void;
-  onApply?: () => void;
+  onApply?: (startDate?: string, endDate?: string) => void;
   loading?: boolean;
   align?: 'left' | 'right' | 'auto';
   showApplyButton?: boolean;
@@ -246,7 +246,18 @@ export const CustomDateRangePicker: React.FC<CustomDateRangePickerProps> = ({
     onChange(tempStart, finalEnd);
     setIsOpen(false);
     if (onApply) {
-      setTimeout(() => onApply(), 50);
+      setTimeout(() => onApply(tempStart, finalEnd), 50);
+    }
+  };
+
+  const handleClearAndApply = (e?: React.MouseEvent) => {
+    if (e) e.stopPropagation();
+    setTempStart('');
+    setTempEnd('');
+    onChange('', '');
+    setIsOpen(false);
+    if (onApply) {
+      setTimeout(() => onApply('', ''), 50);
     }
   };
 
@@ -329,13 +340,24 @@ export const CustomDateRangePicker: React.FC<CustomDateRangePickerProps> = ({
           <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-pink-100 dark:bg-pink-950/70 text-pink-700 dark:text-pink-300 font-mono">
             {daysSelected}d
           </span>
+          {(startDate || endDate) && (
+            <span
+              role="button"
+              tabIndex={-1}
+              onClick={handleClearAndApply}
+              title="Clear date filter"
+              className="ml-0.5 p-0.5 rounded-full hover:bg-rose-100 dark:hover:bg-rose-900/50 text-slate-400 hover:text-rose-600 transition-colors"
+            >
+              <X className="w-3 h-3" />
+            </span>
+          )}
         </button>
 
         {/* Optional Instant Apply Button right next to trigger */}
         {showApplyButton && (
           <button
             type="button"
-            onClick={onApply}
+            onClick={() => onApply && onApply(startDate, endDate)}
             disabled={loading}
             className={`px-3 py-1.5 bg-pink-600 hover:bg-pink-500 active:scale-95 text-white font-bold rounded-xl ${
               compact ? 'text-[11px]' : 'text-xs'
@@ -545,14 +567,12 @@ export const CustomDateRangePicker: React.FC<CustomDateRangePickerProps> = ({
                 </span>
                 <button
                   type="button"
-                  onClick={() => {
-                    setTempStart('');
-                    setTempEnd('');
-                  }}
-                  className="hover:text-pink-600 flex items-center space-x-1 cursor-pointer text-[11px]"
+                  onClick={handleClearAndApply}
+                  className="px-2 py-0.5 rounded-md bg-rose-50 hover:bg-rose-100 dark:bg-rose-950/40 dark:hover:bg-rose-900/60 text-rose-600 dark:text-rose-300 font-bold flex items-center space-x-1 cursor-pointer text-[11px] transition-colors border border-rose-200/80 dark:border-rose-800/60"
+                  title="Clear selected date and apply immediately"
                 >
                   <RotateCcw className="w-3 h-3" />
-                  <span>Reset</span>
+                  <span>Clear Date</span>
                 </button>
               </div>
             </div>

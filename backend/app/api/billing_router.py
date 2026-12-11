@@ -1,6 +1,6 @@
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from sqlalchemy.orm import Session, joinedload
-from sqlalchemy import desc, or_, and_
+from sqlalchemy import desc, or_, and_, func
 from typing import List, Optional
 from datetime import datetime, timedelta
 import io
@@ -27,6 +27,13 @@ router = APIRouter(prefix="/billing", tags=["Billing & Checkout"])
 class UpdatePaymentModeRequest(BaseModel):
     payment_mode: PaymentMode
     notes: Optional[str] = None
+
+class AdjustSettlementRequest(BaseModel):
+    settled_amount: float
+    payment_mode: Optional[PaymentMode] = None
+    reason: Optional[str] = None
+    customer_name: Optional[str] = None
+    customer_phone: Optional[str] = None
 
 def generate_bill_number(db: Session) -> str:
     from app.core.timezone import get_ist_now
@@ -394,27 +401,89 @@ def get_dynamic_upi_qr(
 def get_invoice_history(
     limit: int = 100,
     search: Optional[str] = None,
+    start_date: Optional[str] = None,
+    end_date: Optional[str] = None,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
     import re
+    from app.models.return_order import ReturnOrder
     query = db.query(Invoice).options(
         joinedload(Invoice.items),
         joinedload(Invoice.payments),
         joinedload(Invoice.returns)
     ).filter(Invoice.is_held == False)
 
-    if search:
-        s = f"%{search}%"
-        query = query.filter(
-            or_(
-                Invoice.bill_number.ilike(s),
-                Invoice.customer_phone.ilike(s),
-                Invoice.customer_name.ilike(s)
-            )
-        )
+    if start_date and start_date.strip():
+        try:
+            from app.core.timezone import get_ist_day_bounds_in_utc
+            s_date = datetime.strptime(start_date.strip(), "%Y-%m-%d").date()
+            e_str = end_date.strip() if (end_date and end_date.strip()) else start_date.strip()
+            e_date = datetime.strptime(e_str, "%Y-%m-%d").date()
+            s_dt, _ = get_ist_day_bounds_in_utc(s_date)
+            _, e_dt = get_ist_day_bounds_in_utc(e_date)
+            query = query.filter(Invoice.created_at >= s_dt, Invoice.created_at <= e_dt)
+        except Exception:
+            pass
 
-    invoices = query.order_by(desc(Invoice.created_at)).limit(limit).all()
+    clean_search = (search or "").strip()
+    if clean_search:
+        s = f"%{clean_search}%"
+        norm_q = re.sub(r"[^a-zA-Z0-9]", "", clean_search).lower()
+        norm_s = f"%{norm_q}%" if norm_q else s
+        filters = [
+            Invoice.bill_number.ilike(s),
+            func.replace(Invoice.bill_number, "-", "").ilike(norm_s),
+            Invoice.customer_phone.ilike(s),
+            func.replace(func.replace(Invoice.customer_phone, "-", ""), " ", "").ilike(norm_s),
+            Invoice.customer_name.ilike(s),
+            Invoice.returns.any(ReturnOrder.return_number.ilike(s)),
+        ]
+        if norm_q:
+            filters.append(Invoice.returns.any(func.replace(ReturnOrder.return_number, "-", "").ilike(norm_s)))
+        query = query.filter(or_(*filters))
+
+        candidate_limit = max(limit * 3, 300)
+        candidates = query.order_by(desc(Invoice.created_at)).limit(candidate_limit).all()
+
+        q_lower = clean_search.lower()
+        def _rank_invoice(inv: Invoice):
+            raw_bill = (inv.bill_number or "").lower()
+            norm_bill = re.sub(r"[^a-z0-9]", "", raw_bill)
+            raw_phone = (inv.customer_phone or "").lower()
+            norm_phone = re.sub(r"[^0-9]", "", raw_phone)
+            raw_name = (inv.customer_name or "").lower()
+            ret_nos = [re.sub(r"[^a-z0-9]", "", (r.return_number or "").lower()) for r in (inv.returns or [])]
+
+            tier = 5
+            tie_score = 999
+            if norm_q and (norm_bill == norm_q or raw_bill == q_lower or (norm_phone and norm_phone == norm_q) or raw_name == q_lower or norm_q in ret_nos):
+                tier = 0
+                tie_score = 0
+            elif norm_q and (norm_bill.endswith(norm_q) or raw_bill.endswith(q_lower) or (norm_phone and norm_phone.endswith(norm_q))):
+                tier = 1
+                tie_score = len(norm_bill) - len(norm_q) if norm_bill.endswith(norm_q) else 0
+            elif (norm_q and (norm_bill.startswith(norm_q) or norm_phone.startswith(norm_q))) or raw_name.startswith(q_lower):
+                tier = 2
+                tie_score = 0
+            elif raw_name and any(tok.startswith(q_lower) for tok in raw_name.split()):
+                tier = 3
+                tie_score = 0
+            else:
+                tier = 4
+                idx_bill = norm_bill.find(norm_q) if norm_q else -1
+                idx_phone = norm_phone.find(norm_q) if norm_q else -1
+                idx_name = raw_name.find(q_lower)
+                positives = [x for x in (idx_bill, idx_phone, idx_name) if x >= 0]
+                tie_score = min(positives) if positives else 500
+
+            ts = inv.created_at.timestamp() if inv.created_at else 0.0
+            return (tier, tie_score, -ts)
+
+        candidates.sort(key=_rank_invoice)
+        invoices = candidates[:limit]
+    else:
+        invoices = query.order_by(desc(Invoice.created_at)).limit(limit).all()
 
     results = []
     for inv in invoices:
@@ -463,6 +532,192 @@ def update_invoice_payment_mode(
     db.refresh(invoice)
     log_action(db, user_id=current_user.id, action_type="UPDATE_PAYMENT_MODE", entity="INVOICE", entity_id=str(invoice.id), details={"old": str(old_mode), "new": str(req.payment_mode)})
     return {"message": f"Payment mode for {invoice.bill_number} updated to {req.payment_mode}", "payment_mode": invoice.payment_mode}
+
+@router.patch("/{invoice_id}/adjust-settlement")
+def adjust_invoice_settlement(
+    invoice_id: int,
+    req: AdjustSettlementRequest,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db)
+):
+    """Records a post-print bargain concession, short settlement, or late customer details update."""
+    invoice = db.query(Invoice).options(joinedload(Invoice.payments)).filter(Invoice.id == invoice_id).first()
+    if not invoice:
+        raise HTTPException(status_code=404, detail="Invoice not found")
+    if invoice.is_cancelled:
+        raise HTTPException(status_code=400, detail="Cannot adjust a cancelled bill")
+    if invoice.is_held:
+        raise HTTPException(status_code=400, detail="Cannot adjust a held bill")
+
+    old_total = round(float(invoice.grand_total or 0.0), 2)
+    new_total = round(float(req.settled_amount or 0.0), 2)
+    if new_total < 0:
+        raise HTTPException(status_code=400, detail="Settled amount cannot be negative")
+    if new_total > old_total:
+        raise HTTPException(status_code=400, detail=f"Settled amount (₹{new_total:.2f}) cannot exceed billed total (₹{old_total:.2f})")
+
+    concession = round(old_total - new_total, 2)
+    old_due = round(float(invoice.due_amount or 0.0), 2)
+    old_customer_id = invoice.customer_id
+
+    if req.payment_mode is not None:
+        invoice.payment_mode = req.payment_mode
+
+    invoice.discount_amount = round(float(invoice.discount_amount or 0.0) + concession, 2)
+    invoice.grand_total = new_total
+    invoice.paid_amount = new_total
+    invoice.change_amount = 0.0
+    invoice.due_amount = 0.0
+    invoice.payment_status = PaymentStatus.PAID
+
+    # Reconcile Payment tender rows so Cash/UPI drawer totals stay exact
+    existing_payments = list(invoice.payments or [])
+    if len(existing_payments) == 1:
+        existing_payments[0].amount = new_total
+        if req.payment_mode is not None:
+            existing_payments[0].payment_mode = req.payment_mode
+    elif len(existing_payments) > 1:
+        if req.payment_mode is not None and req.payment_mode != PaymentMode.SPLIT:
+            for p_row in existing_payments:
+                db.delete(p_row)
+            if new_total > 0:
+                db.add(Payment(invoice_id=invoice.id, payment_mode=req.payment_mode, amount=new_total))
+        else:
+            rem = concession
+            cash_rows = [p_row for p_row in existing_payments if p_row.payment_mode == PaymentMode.CASH]
+            other_rows = [p_row for p_row in existing_payments if p_row.payment_mode != PaymentMode.CASH]
+            for p_row in cash_rows + other_rows:
+                if rem <= 0:
+                    break
+                ded = min(float(p_row.amount or 0.0), rem)
+                p_row.amount = round(float(p_row.amount or 0.0) - ded, 2)
+                rem = round(rem - ded, 2)
+    elif new_total > 0:
+        db.add(Payment(invoice_id=invoice.id, payment_mode=invoice.payment_mode, amount=new_total))
+
+    # Optional Customer Name / Mobile Number linking or update
+    customer_updated = False
+    if req.customer_name is not None or req.customer_phone is not None:
+        clean_name = req.customer_name.strip() if (req.customer_name and req.customer_name.strip()) else None
+        clean_phone = req.customer_phone.strip() if (req.customer_phone and req.customer_phone.strip()) else None
+
+        if clean_name != invoice.customer_name or clean_phone != invoice.customer_phone:
+            customer_updated = True
+
+        target_customer = None
+        if clean_phone:
+            target_customer = db.query(Customer).filter(Customer.phone == clean_phone).first()
+            if not target_customer:
+                target_customer = Customer(
+                    name=clean_name or "Customer",
+                    phone=clean_phone,
+                    city="Dhule",
+                    created_at=datetime.utcnow(),
+                    last_visit_at=datetime.utcnow()
+                )
+                db.add(target_customer)
+                db.flush()
+            else:
+                if clean_name and (not target_customer.name or target_customer.name == "Customer" or target_customer.name.startswith("Customer (")):
+                    target_customer.name = clean_name
+                target_customer.last_visit_at = datetime.utcnow()
+                db.flush()
+        elif invoice.customer_id:
+            target_customer = db.query(Customer).filter(Customer.id == invoice.customer_id).first()
+            if target_customer and clean_name:
+                target_customer.name = clean_name
+
+        if target_customer and target_customer.id != old_customer_id:
+            if old_customer_id:
+                prev_cust = db.query(Customer).filter(Customer.id == old_customer_id).first()
+                if prev_cust:
+                    prev_cust.total_spend = max(0.0, round(float(prev_cust.total_spend or 0.0) - old_total, 2))
+                    if old_due > 0:
+                        prev_cust.credit_balance = max(0.0, round(float(prev_cust.credit_balance or 0.0) - old_due, 2))
+            target_customer.total_spend = round(float(target_customer.total_spend or 0.0) + new_total, 2)
+            target_customer.visit_count = int(target_customer.visit_count or 0) + 1
+            invoice.customer_id = target_customer.id
+        elif target_customer:
+            if concession > 0:
+                target_customer.total_spend = max(0.0, round(float(target_customer.total_spend or 0.0) - concession, 2))
+            if old_due > 0:
+                target_customer.credit_balance = max(0.0, round(float(target_customer.credit_balance or 0.0) - old_due, 2))
+                db.add(CustomerLedger(
+                    customer_id=target_customer.id,
+                    entry_type=CustomerLedgerType.ADJUSTMENT,
+                    reference_no=invoice.bill_number,
+                    debit_amount=old_due,
+                    credit_amount=0.0,
+                    balance_after=target_customer.credit_balance,
+                    payment_mode=str(invoice.payment_mode.value if hasattr(invoice.payment_mode, 'value') else invoice.payment_mode),
+                    notes=f"Post-bill settlement adjustment on {invoice.bill_number} (Paid ₹{new_total:.2f}, Concession ₹{concession:.2f})"
+                ))
+
+        invoice.customer_name = clean_name if clean_name is not None else (target_customer.name if target_customer else None)
+        invoice.customer_phone = clean_phone if clean_phone is not None else (target_customer.phone if target_customer else None)
+    elif invoice.customer_id:
+        customer = db.query(Customer).filter(Customer.id == invoice.customer_id).first()
+        if customer:
+            if concession > 0:
+                customer.total_spend = max(0.0, round(float(customer.total_spend or 0.0) - concession, 2))
+            if old_due > 0:
+                customer.credit_balance = max(0.0, round(float(customer.credit_balance or 0.0) - old_due, 2))
+                db.add(CustomerLedger(
+                    customer_id=customer.id,
+                    entry_type=CustomerLedgerType.ADJUSTMENT,
+                    reference_no=invoice.bill_number,
+                    debit_amount=old_due,
+                    credit_amount=0.0,
+                    balance_after=customer.credit_balance,
+                    payment_mode=str(invoice.payment_mode.value if hasattr(invoice.payment_mode, 'value') else invoice.payment_mode),
+                    notes=f"Post-bill settlement adjustment on {invoice.bill_number} (Paid ₹{new_total:.2f}, Concession ₹{concession:.2f})"
+                ))
+
+    reason_txt = (req.reason or "").strip()
+    if concession > 0:
+        final_reason = reason_txt or "Counter bargain / rounding"
+        audit_note = f"[Post-Bill Adjust: ₹{old_total:.2f} -> ₹{new_total:.2f} (-₹{concession:.2f}) | {final_reason}]"
+        invoice.notes = f"{invoice.notes or ''} {audit_note}".strip()
+    elif reason_txt and reason_txt.lower() != "customer bargain / counter concession":
+        audit_note = f"[Bill Updated: {reason_txt}]"
+        invoice.notes = f"{invoice.notes or ''} {audit_note}".strip()
+    elif customer_updated:
+        audit_note = f"[Customer Updated: {invoice.customer_name or 'Customer'}{f' ({invoice.customer_phone})' if invoice.customer_phone else ''}]"
+        invoice.notes = f"{invoice.notes or ''} {audit_note}".strip()
+
+    db.commit()
+    db.refresh(invoice)
+    log_action(
+        db,
+        user_id=current_user.id,
+        action_type="POST_BILL_SETTLEMENT_ADJUST",
+        entity="INVOICE",
+        entity_id=str(invoice.id),
+        details={
+            "bill_number": invoice.bill_number,
+            "old_total": old_total,
+            "settled_amount": new_total,
+            "concession": concession,
+            "customer_name": invoice.customer_name,
+            "customer_phone": invoice.customer_phone,
+            "reason": reason_txt or "Counter bargain / update"
+        }
+    )
+    trigger_instant_cloud_sync()
+    return {
+        "message": f"Bill {invoice.bill_number} updated cleanly (Paid ₹{new_total:.2f})",
+        "id": invoice.id,
+        "grand_total": invoice.grand_total,
+        "paid_amount": invoice.paid_amount,
+        "due_amount": invoice.due_amount,
+        "discount_amount": invoice.discount_amount,
+        "payment_mode": invoice.payment_mode.value if hasattr(invoice.payment_mode, 'value') else str(invoice.payment_mode),
+        "payment_status": invoice.payment_status.value if hasattr(invoice.payment_status, 'value') else str(invoice.payment_status),
+        "customer_id": invoice.customer_id,
+        "customer_name": invoice.customer_name,
+        "customer_phone": invoice.customer_phone,
+        "notes": invoice.notes
+    }
 
 @router.post("/cancel/{invoice_id}")
 def cancel_invoice(

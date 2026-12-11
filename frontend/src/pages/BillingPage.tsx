@@ -54,6 +54,7 @@ export const BillingPage: React.FC = () => {
 
   const [isSpeedDialsOpen, setIsSpeedDialsOpen] = useState(false);
   const [isUnlistedModalOpen, setIsUnlistedModalOpen] = useState(false);
+  const [unlistedInitialName, setUnlistedInitialName] = useState('');
   const [isPaymentModalOpen, setIsPaymentModalOpen] = useState(false);
   const [paymentModalInitialMode, setPaymentModalInitialMode] = useState<PaymentMode>('UPI');
   const [selectedTenderMode, setSelectedTenderMode] = useState<PaymentMode>('UPI');
@@ -106,6 +107,7 @@ export const BillingPage: React.FC = () => {
         setIsSpeedDialsOpen(prev => !prev);
       } else if (e.key === 'F3') {
         e.preventDefault();
+        setUnlistedInitialName('');
         setIsUnlistedModalOpen(true);
       } else if (e.key === 'F5') {
         e.preventDefault();
@@ -245,7 +247,10 @@ export const BillingPage: React.FC = () => {
       {/* Barcode & Search Bar */}
       <BarcodeScannerInput
         onOpenSpeedDials={() => setIsSpeedDialsOpen(true)}
-        onOpenUnlistedModal={() => setIsUnlistedModalOpen(true)}
+        onOpenUnlistedModal={(initialName?: string) => {
+          setUnlistedInitialName(initialName || '');
+          setIsUnlistedModalOpen(true);
+        }}
       />
 
       {/* Main Billing Workspace (Grid Layout: 70% Cart Table, 30% Checkout & Summary) */}
@@ -620,7 +625,11 @@ export const BillingPage: React.FC = () => {
 
       <UnlistedItemModal
         isOpen={isUnlistedModalOpen}
-        onClose={() => setIsUnlistedModalOpen(false)}
+        initialName={unlistedInitialName}
+        onClose={() => {
+          setIsUnlistedModalOpen(false);
+          setUnlistedInitialName('');
+        }}
       />
 
       <PaymentModal

@@ -32,7 +32,9 @@ import {
   Send,
   ListPlus,
   IndianRupee,
-  Package
+  Package,
+  EyeOff,
+  Eye
 } from 'lucide-react';
 import { formatINR } from '../utils/formatters';
 import { ProcurementNote } from '../types';
@@ -96,7 +98,11 @@ export const ProcurementPlannerPage: React.FC = () => {
   const [restockQty, setRestockQty] = useState<number>(6);
   const [restockPurchasePrice, setRestockPurchasePrice] = useState<string>('');
   const [restockSellingPrice, setRestockSellingPrice] = useState<string>('');
-  const [restockMrp, setRestockMrp] = useState<string>('');
+  const [restockPriceAction, setRestockPriceAction] = useState<'NEW_BATCH' | 'UPDATE_EXISTING'>('NEW_BATCH');
+  const [muteOldBatch, setMuteOldBatch] = useState<boolean>(true);
+  const [dismissedAlerts, setDismissedAlerts] = useState<any[]>([]);
+  const [dismissedCount, setDismissedCount] = useState<number>(0);
+  const [isDismissedModalOpen, setIsDismissedModalOpen] = useState<boolean>(false);
   const [isSubmittingRestock, setIsSubmittingRestock] = useState<boolean>(false);
 
   // Demand Log Modal State
@@ -178,6 +184,11 @@ export const ProcurementPlannerPage: React.FC = () => {
           });
         });
         setOrderedProductIds(orderedIds);
+        try {
+          const disRes = await api.get('/procurement/dismissed-alerts');
+          setDismissedAlerts(disRes.data?.items || []);
+          setDismissedCount(disRes.data?.total_count || 0);
+        } catch {}
       } else if (activeTab === 'BUYING_NOTES') {
         const params: any = {};
         if (notesStatusFilter !== 'ALL') params.status = notesStatusFilter;
@@ -218,7 +229,29 @@ export const ProcurementPlannerPage: React.FC = () => {
     setRestockQty(item.suggested_reorder_qty || 6);
     setRestockPurchasePrice(item.purchase_price !== undefined ? String(item.purchase_price) : '');
     setRestockSellingPrice(item.selling_price !== undefined ? String(item.selling_price) : '');
-    setRestockMrp(item.mrp !== undefined ? String(item.mrp) : String(item.selling_price || ''));
+    setRestockPriceAction('NEW_BATCH');
+    setMuteOldBatch(true);
+  };
+
+  const handleMuteLowStockItem = async (item: any) => {
+    try {
+      await api.patch(`/procurement/products/${item.product_id}/mute-alert`);
+      fetchData(true);
+    } catch (err: any) {
+      alert(err.response?.data?.detail || 'Failed to dismiss low stock alert');
+    }
+  };
+
+  const handleUnmuteLowStockItem = async (productId: number) => {
+    try {
+      await api.patch(`/procurement/products/${productId}/unmute-alert?min_stock_alert=3`);
+      const disRes = await api.get('/procurement/dismissed-alerts');
+      setDismissedAlerts(disRes.data?.items || []);
+      setDismissedCount(disRes.data?.total_count || 0);
+      fetchData(true);
+    } catch (err: any) {
+      alert(err.response?.data?.detail || 'Failed to restore low stock alert');
+    }
   };
 
   const handleMarkOrdered = async (item: any, vendorName: string) => {
@@ -256,13 +289,17 @@ export const ProcurementPlannerPage: React.FC = () => {
 
     setIsSubmittingRestock(true);
     try {
+      const origSell = Number(restockItem.selling_price || 0);
+      const parsedSell = restockSellingPrice !== '' ? parseFloat(restockSellingPrice) : origSell;
+      const sellingChanged = !isNaN(parsedSell) && Math.abs(parsedSell - origSell) > 0.01;
       await api.post('/procurement/quick-restock', {
         product_id: restockItem.product_id,
         add_quantity: qty,
         purchase_price: restockPurchasePrice !== '' ? parseFloat(restockPurchasePrice) : undefined,
-        selling_price: restockSellingPrice !== '' ? parseFloat(restockSellingPrice) : undefined,
-        mrp: restockMrp !== '' ? parseFloat(restockMrp) : undefined,
-        note_id: restockItem.note_id || undefined
+        selling_price: restockSellingPrice !== '' ? parsedSell : undefined,
+        note_id: restockItem.note_id || undefined,
+        save_as_new_batch: sellingChanged && restockPriceAction === 'NEW_BATCH',
+        mute_old_batch: muteOldBatch
       });
       setRestockItem(null);
       fetchData();
@@ -294,13 +331,13 @@ export const ProcurementPlannerPage: React.FC = () => {
         suggested_reorder_qty: note.quantity || 1,
         purchase_price: note.purchase_price !== undefined ? note.purchase_price : (note.estimated_price || 0.0),
         selling_price: note.selling_price || 0.0,
-        mrp: note.mrp || note.selling_price || 0.0,
         note_id: note.id,
       });
       setRestockQty(note.quantity || 1);
       setRestockPurchasePrice(note.purchase_price ? String(note.purchase_price) : (note.estimated_price ? String(note.estimated_price) : ''));
       setRestockSellingPrice(note.selling_price ? String(note.selling_price) : '');
-      setRestockMrp(note.mrp ? String(note.mrp) : (note.selling_price ? String(note.selling_price) : ''));
+      setRestockPriceAction('NEW_BATCH');
+      setMuteOldBatch(true);
     } else {
       if (window.confirm(`Mark '${note.item_name}' (Qty: ${note.quantity} pcs) as Completed / Done?`)) {
         handleCompleteNoteWithoutRestock(note.id);
@@ -738,14 +775,26 @@ export const ProcurementPlannerPage: React.FC = () => {
         <div className="flex items-center space-x-2">
 
           {activeTab === 'LOW_STOCK' && (
-            <button
-              onClick={handlePrintBuyingSheet}
-              className="px-3.5 py-1.5 bg-slate-800 hover:bg-slate-700 text-white font-bold rounded-xl text-xs flex items-center gap-1.5 shadow-sm transition-all active:scale-95"
-              title="Print / Save as PDF"
-            >
-              <Printer className="w-3.5 h-3.5 text-pink-400" />
-              <span>Print / PDF Buying Sheet</span>
-            </button>
+            <div className="flex items-center gap-2">
+              {dismissedCount > 0 && (
+                <button
+                  onClick={() => setIsDismissedModalOpen(true)}
+                  className="px-3 py-1.5 bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 font-bold rounded-xl text-xs flex items-center gap-1.5 transition-all cursor-pointer"
+                  title="View & restore muted low stock items"
+                >
+                  <EyeOff className="w-3.5 h-3.5 text-slate-500" />
+                  <span>Muted Alerts ({dismissedCount})</span>
+                </button>
+              )}
+              <button
+                onClick={handlePrintBuyingSheet}
+                className="px-3.5 py-1.5 bg-slate-800 hover:bg-slate-700 text-white font-bold rounded-xl text-xs flex items-center gap-1.5 shadow-sm transition-all active:scale-95"
+                title="Print / Save as PDF"
+              >
+                <Printer className="w-3.5 h-3.5 text-pink-400" />
+                <span>Print / PDF Buying Sheet</span>
+              </button>
+            </div>
           )}
 
           {activeTab === 'BUYING_NOTES' && (
@@ -1031,6 +1080,14 @@ export const ProcurementPlannerPage: React.FC = () => {
                                   >
                                     <Plus className="w-3 h-3" />
                                     <span>Quick Restock</span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleMuteLowStockItem(item)}
+                                    className="p-1.5 bg-slate-100 hover:bg-rose-50 dark:bg-slate-800 dark:hover:bg-rose-950/50 text-slate-400 hover:text-rose-600 rounded-lg border border-slate-200 dark:border-slate-700 transition-colors cursor-pointer"
+                                    title="Dismiss from Low Stock list (keeps product active in Inventory & Billing)"
+                                  >
+                                    <EyeOff className="w-3.5 h-3.5" />
                                   </button>
                                 </div>
                               </td>
@@ -1760,6 +1817,74 @@ export const ProcurementPlannerPage: React.FC = () => {
         </div>
       )}
 
+      {/* MUTED / DISMISSED LOW STOCK ALERTS MODAL */}
+      {isDismissedModalOpen && (
+        <div
+          className="fixed inset-0 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4 z-50 animate-in fade-in duration-150"
+          onClick={() => setIsDismissedModalOpen(false)}
+        >
+          <div
+            className="bg-white dark:bg-slate-900 rounded-3xl border border-slate-200 dark:border-slate-800 shadow-2xl w-full max-w-2xl overflow-hidden flex flex-col max-h-[82vh]"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between bg-slate-50 dark:bg-slate-800/60">
+              <div className="flex items-center gap-2.5">
+                <div className="w-8 h-8 rounded-xl bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-200 flex items-center justify-center">
+                  <EyeOff className="w-4 h-4" />
+                </div>
+                <div>
+                  <h3 className="font-bold text-sm text-slate-800 dark:text-white">
+                    Muted Low Stock Alerts ({dismissedCount})
+                  </h3>
+                  <p className="text-[11px] text-slate-400">
+                    Old price batches &amp; discontinued items hidden from Buying Sheet (still active in Inventory &amp; Billing).
+                  </p>
+                </div>
+              </div>
+              <button
+                onClick={() => setIsDismissedModalOpen(false)}
+                className="p-1.5 rounded-xl text-slate-400 hover:text-slate-600 hover:bg-slate-200/60 dark:hover:bg-slate-700 cursor-pointer"
+              >
+                ?
+              </button>
+            </div>
+
+            <div className="flex-1 overflow-y-auto p-4 divide-y divide-slate-100 dark:divide-slate-800">
+              {dismissedAlerts.length === 0 ? (
+                <div className="py-12 text-center text-xs text-slate-400">
+                  No muted items.
+                </div>
+              ) : (
+                dismissedAlerts.map((d: any) => (
+                  <div key={d.product_id} className="py-2.5 flex items-center justify-between gap-3 text-xs">
+                    <div className="min-w-0">
+                      <div className="font-bold text-slate-800 dark:text-white truncate">
+                        {d.name}
+                      </div>
+                      <div className="text-[10.5px] font-mono text-slate-400 flex flex-wrap gap-2 mt-0.5">
+                        <span>{d.barcode}</span>
+                        {d.size && <span>• Sz: {d.size}</span>}
+                        {d.color && <span>• {d.color}</span>}
+                        <span>• Stock: {d.current_stock} pcs</span>
+                        <span>• Sell: ₹{d.selling_price}</span>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => handleUnmuteLowStockItem(d.product_id)}
+                      className="px-3 py-1.5 rounded-xl bg-emerald-50 hover:bg-emerald-100 dark:bg-emerald-950/40 dark:hover:bg-emerald-900 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 text-[11px] font-bold flex items-center gap-1 shrink-0 cursor-pointer"
+                    >
+                      <Eye className="w-3.5 h-3.5" />
+                      <span>Restore Alert</span>
+                    </button>
+                  </div>
+                ))
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* QUICK RESTOCK MODAL */}
       {restockItem && (
         <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4 z-50 animate-in fade-in duration-150">
@@ -1809,7 +1934,7 @@ export const ProcurementPlannerPage: React.FC = () => {
                 </div>
               </div>
 
-              <div className="grid grid-cols-3 gap-2">
+              <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className="font-semibold text-slate-500 block mb-1">Cost Price (₹)</label>
                   <input
@@ -1819,7 +1944,7 @@ export const ProcurementPlannerPage: React.FC = () => {
                     value={restockPurchasePrice}
                     onChange={(e) => setRestockPurchasePrice(e.target.value)}
                     placeholder="0.00"
-                    className="w-full px-3 py-1.5 bg-slate-50 dark:bg-slate-800 border rounded-xl font-mono text-slate-800 dark:text-white"
+                    className="w-full px-3 py-1.5 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl font-mono text-slate-800 dark:text-white focus:border-emerald-500 focus:outline-none"
                   />
                 </div>
                 <div>
@@ -1831,22 +1956,73 @@ export const ProcurementPlannerPage: React.FC = () => {
                     value={restockSellingPrice}
                     onChange={(e) => setRestockSellingPrice(e.target.value)}
                     placeholder="0.00"
-                    className="w-full px-3 py-1.5 bg-slate-50 dark:bg-slate-800 border rounded-xl font-mono text-slate-800 dark:text-white"
-                  />
-                </div>
-                <div>
-                  <label className="font-semibold text-slate-500 block mb-1">MRP (₹)</label>
-                  <input
-                    type="number"
-                    step="0.01"
-                    min="0"
-                    value={restockMrp}
-                    onChange={(e) => setRestockMrp(e.target.value)}
-                    placeholder="0.00"
-                    className="w-full px-3 py-1.5 bg-slate-50 dark:bg-slate-800 border rounded-xl font-mono text-slate-800 dark:text-white"
+                    className="w-full px-3 py-1.5 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl font-mono text-slate-800 dark:text-white focus:border-pink-500 focus:outline-none"
                   />
                 </div>
               </div>
+
+              {(() => {
+                const origSell = Number(restockItem.selling_price || 0);
+                const currSell = restockSellingPrice !== '' ? parseFloat(restockSellingPrice) : origSell;
+                const priceChanged = !isNaN(currSell) && Math.abs(currSell - origSell) > 0.01;
+                if (!priceChanged) return null;
+                return (
+                  <div className="p-3 rounded-2xl bg-amber-50 dark:bg-amber-950/35 border border-amber-300 dark:border-amber-800 space-y-2">
+                    <div className="flex items-start gap-2">
+                      <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+                      <div className="text-[11px] leading-snug">
+                        <div className="font-bold text-amber-900 dark:text-amber-200">
+                          Selling Price Changed (₹{origSell} → ₹{currSell})
+                        </div>
+                        <div className="text-amber-700 dark:text-amber-300">
+                          Old shelf tags with barcode <strong className="font-mono">{restockItem.barcode}</strong> still print ₹{origSell}.
+                        </div>
+                      </div>
+                    </div>
+                    <div className="grid grid-cols-2 gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setRestockPriceAction('NEW_BATCH')}
+                        className={`px-2.5 py-1.5 rounded-xl text-[11px] font-bold border text-left transition-all cursor-pointer ${
+                          restockPriceAction === 'NEW_BATCH'
+                            ? 'bg-amber-600 text-white border-amber-600 shadow-xs'
+                            : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 border-amber-200 dark:border-amber-800'
+                        }`}
+                      >
+                        <div>Save as New Batch</div>
+                        <div className={`text-[9.5px] font-normal ${restockPriceAction === 'NEW_BATCH' ? 'text-amber-100' : 'text-slate-400'}`}>
+                          New barcode • keeps ₹{origSell} tags safe
+                        </div>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setRestockPriceAction('UPDATE_EXISTING')}
+                        className={`px-2.5 py-1.5 rounded-xl text-[11px] font-bold border text-left transition-all cursor-pointer ${
+                          restockPriceAction === 'UPDATE_EXISTING'
+                            ? 'bg-slate-900 dark:bg-white text-white dark:text-slate-900 border-slate-900 shadow-xs'
+                            : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 border-amber-200 dark:border-amber-800'
+                        }`}
+                      >
+                        <div>Update Same Item</div>
+                        <div className={`text-[9.5px] font-normal ${restockPriceAction === 'UPDATE_EXISTING' ? 'text-slate-300 dark:text-slate-600' : 'text-slate-400'}`}>
+                          Updates to ₹{currSell} • re-tag old pcs
+                        </div>
+                      </button>
+                    </div>
+                    {restockPriceAction === 'NEW_BATCH' && (
+                      <label className="flex items-center gap-1.5 text-[11px] font-semibold text-amber-900 dark:text-amber-200 cursor-pointer pt-0.5">
+                        <input
+                          type="checkbox"
+                          checked={muteOldBatch}
+                          onChange={(e) => setMuteOldBatch(e.target.checked)}
+                          className="w-3.5 h-3.5 text-amber-600 rounded"
+                        />
+                        <span>Hide old ₹{origSell} batch from Low Stock alerts</span>
+                      </label>
+                    )}
+                  </div>
+                );
+              })()}
 
               <div className="flex items-center justify-between pt-3 border-t">
                 <button
@@ -1877,7 +2053,9 @@ export const ProcurementPlannerPage: React.FC = () => {
                     <Plus className="w-3.5 h-3.5" />
                     <span>
                       {isSubmittingRestock
-                        ? 'Updating Stock...'
+                        ? 'Saving...'
+                        : (restockSellingPrice !== '' && Math.abs(parseFloat(restockSellingPrice) - Number(restockItem.selling_price || 0)) > 0.01 && restockPriceAction === 'NEW_BATCH')
+                        ? `Create New Batch (+${restockQty || 0} pcs)`
                         : restockItem.note_id
                         ? `Add +${restockQty || 0} & Mark Done`
                         : `Add +${restockQty || 0} to Stock`}

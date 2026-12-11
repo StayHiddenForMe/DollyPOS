@@ -288,7 +288,7 @@ def get_mobile_dashboard_overview(
     # 7. Low Stock Alerts
     low_stock_query = (
         db.query(Product.id, Product.name, Product.stock_quantity, Product.min_stock_alert, Product.barcode)
-        .filter(Product.is_active == True, Product.stock_quantity <= Product.min_stock_alert)
+        .filter(Product.is_active == True, Product.min_stock_alert >= 0, Product.stock_quantity <= Product.min_stock_alert)
         .order_by(Product.stock_quantity.asc())
         .limit(10)
         .all()
@@ -306,6 +306,7 @@ def get_mobile_dashboard_overview(
 
     total_low_stock_count = db.query(Product).filter(
         Product.is_active == True,
+        Product.min_stock_alert >= 0,
         Product.stock_quantity <= Product.min_stock_alert
     ).count()
 
@@ -405,7 +406,7 @@ def get_mobile_inventory_lookup(
         query = query.filter(Product.category_id == category_id)
 
     if low_stock_only:
-        query = query.filter(Product.stock_quantity <= Product.min_stock_alert)
+        query = query.filter(Product.min_stock_alert >= 0, Product.stock_quantity <= Product.min_stock_alert)
 
     total_count = query.count()
     offset = (page - 1) * limit
@@ -414,7 +415,8 @@ def get_mobile_inventory_lookup(
     items = []
     for p in products_raw:
         cat_name = cat_map.get(p.category_id, "General")
-        is_low = (p.stock_quantity or 0) <= (p.min_stock_alert or 3)
+        eff_min = p.min_stock_alert if p.min_stock_alert is not None else 3
+        is_low = eff_min >= 0 and (p.stock_quantity or 0) <= eff_min
         items.append({
             "id": p.id,
             "name": p.name,
@@ -828,6 +830,7 @@ def get_mobile_reports(
     elif rep_upper == "PLANNER":
         low_items = db.query(Product).filter(
             Product.is_active == True,
+            Product.min_stock_alert >= 0,
             Product.stock_quantity <= Product.min_stock_alert
         ).order_by(Product.stock_quantity.asc()).limit(100).all()
 

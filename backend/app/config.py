@@ -35,7 +35,7 @@ load_environment_files()
 
 class Settings(BaseSettings):
     PROJECT_NAME: str = "Dolly POS - Dolly Toys & Kids Wear"
-    VERSION: str = "2.5.0"
+    VERSION: str = "2.7.0"
     PORT: int = 8000
     API_V1_STR: str = "/api/v1"
     

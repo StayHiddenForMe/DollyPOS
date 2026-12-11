@@ -77,8 +77,9 @@ def get_complete_inventory_valuation(
             COALESCE(SUM(stock_quantity), 0) as total_stock_units,
             COALESCE(SUM(CASE WHEN stock_quantity > 0 THEN stock_quantity * COALESCE(average_landed_cost, purchase_price + transportation_cost, 0) ELSE 0 END), 0) as total_invested_valuation,
             COALESCE(SUM(CASE WHEN stock_quantity > 0 THEN stock_quantity * COALESCE(selling_price, 0) ELSE 0 END), 0) as total_potential_retail_value,
-            COALESCE(SUM(CASE WHEN stock_quantity <= 0 THEN 1 ELSE 0 END), 0) as out_of_stock_count,
-            COALESCE(SUM(CASE WHEN stock_quantity > 0 AND stock_quantity <= min_stock_alert THEN 1 ELSE 0 END), 0) as low_stock_count,
+            COALESCE(SUM(CASE WHEN stock_quantity <= 0 AND min_stock_alert >= 0 THEN 1 ELSE 0 END), 0) as out_of_stock_count,
+            COALESCE(SUM(CASE WHEN stock_quantity > 0 AND min_stock_alert >= 0 AND stock_quantity <= min_stock_alert THEN 1 ELSE 0 END), 0) as low_stock_count,
+
             COALESCE(SUM(damaged_quantity), 0) as total_damaged_units,
             COALESCE(SUM(damaged_quantity * COALESCE(average_landed_cost, purchase_price + transportation_cost, 0)), 0) as total_damaged_loss_val,
             COALESCE(SUM(CASE WHEN stock_quantity > 0 AND ((last_sold_at IS NOT NULL AND last_sold_at < :cutoff) OR (last_sold_at IS NULL AND created_at < :cutoff)) THEN 1 ELSE 0 END), 0) as dead_stock_count,

@@ -6,7 +6,7 @@ import { Scan, Plus, Sparkles } from 'lucide-react';
 import { formatINR, formatDisplayName } from '../../utils/formatters';
 
 interface BarcodeScannerInputProps {
-  onOpenUnlistedModal: () => void;
+  onOpenUnlistedModal: (initialName?: string) => void;
   onOpenSpeedDials: () => void;
 }
 
@@ -117,7 +117,9 @@ export const BarcodeScannerInput: React.FC<BarcodeScannerInputProps> = ({
       }
 
       // 3. Not found - open unlisted prompt
-      onOpenUnlistedModal();
+      setQuery('');
+      setSearchResults([]);
+      onOpenUnlistedModal(trimmed);
     } else if (e.key === 'ArrowDown') {
       e.preventDefault();
       if (searchResults.length > 0) {
@@ -184,7 +186,14 @@ export const BarcodeScannerInput: React.FC<BarcodeScannerInputProps> = ({
         <button
           type="button"
           tabIndex={-1}
-          onClick={onOpenUnlistedModal}
+          onClick={() => {
+            const typed = query.trim();
+            if (typed) {
+              setQuery('');
+              setSearchResults([]);
+            }
+            onOpenUnlistedModal(typed || undefined);
+          }}
           className="px-3.5 py-3 rounded-xl bg-slate-800 hover:bg-slate-700 text-white font-semibold text-xs flex items-center space-x-1.5 shadow-sm transition-all whitespace-nowrap active:scale-95"
           title="Add Custom Item (F3)"
         >

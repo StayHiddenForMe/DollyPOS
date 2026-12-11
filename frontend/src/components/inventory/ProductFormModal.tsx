@@ -2,7 +2,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import { Product, Category, Vendor } from '../../types';
 import api from '../../utils/api';
 import { formatDisplayName } from '../../utils/formatters';
-import { X, Tag, Check, Truck, Lock, Unlock, Percent, Plus, Minus, Printer, Trash2, Barcode, RefreshCw, Package, Search, Eye, ArrowLeft, Edit3, Sparkles, Maximize2, RotateCcw } from 'lucide-react';
+import { X, Tag, Check, Truck, Lock, Unlock, Percent, Plus, Minus, Printer, Trash2, Barcode, RefreshCw, Package, Search, Eye, ArrowLeft, Edit3, Sparkles, Maximize2, RotateCcw, AlertTriangle } from 'lucide-react';
 import {
   GARMENT_STYLE_OPTIONS,
   parseProductStyleCode,
@@ -45,6 +45,7 @@ export interface SetVariantRow {
   color: string;
   quantity: number;
   speed_dial_code?: string;
+  manualQtyEdited?: boolean;
 }
 
 const QUICK_COLORS = ['Red', 'Blue', 'Green', 'Yellow', 'Pink', 'Black', 'White', 'Navy', 'Orange', 'Grey'];
@@ -232,6 +233,9 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
   const [quickEditProduct, setQuickEditProduct] = useState<Product | null>(null);
   const [restockAddQty, setRestockAddQty] = useState<number>(0);
   const [queueRestockStickers, setQueueRestockStickers] = useState<boolean>(true);
+  const [priceChangeStrategy, setPriceChangeStrategy] = useState<'NEW_BATCH' | 'UPDATE_EXISTING'>('NEW_BATCH');
+  const [queueExistingRetagStickers, setQueueExistingRetagStickers] = useState<boolean>(true);
+  const [muteOldBatchOnNew, setMuteOldBatchOnNew] = useState<boolean>(true);
   const savedAddDraftRef = useRef<{
     formData: typeof formData;
     selectedSizes: string[];
@@ -476,7 +480,7 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
       setLockedVendorCode(target.vendor_code || '');
       setLockedCategoryId(target.category_id);
       setLockedSubcategoryId(target.subcategory_id);
-      setLockedMinStockAlert(target.min_stock_alert);
+      setLockedMinStockAlert(target.min_stock_alert >= 0 ? target.min_stock_alert : 3);
       setLockedStyleCode(parsedExisting.styleCode || '');
       setLockedTransportationCost(target.transportation_cost || 0);
       setLockedSeason(FESTIVAL_PRESETS.includes(target.season || '') ? (target.season || 'All-Season') : 'Custom');
@@ -495,6 +499,9 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
     setQuickEditProduct(target);
     setRestockAddQty(0);
     setQueueRestockStickers(true);
+    setPriceChangeStrategy('NEW_BATCH');
+    setQueueExistingRetagStickers(true);
+    setMuteOldBatchOnNew(true);
     setSuccessBanner(null);
     populateFormFromProduct(target, true);
     setTimeout(() => {
@@ -506,6 +513,9 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
   const handleCancelQuickEdit = () => {
     setQuickEditProduct(null);
     setRestockAddQty(0);
+    setPriceChangeStrategy('NEW_BATCH');
+    setQueueExistingRetagStickers(true);
+    setMuteOldBatchOnNew(true);
     const draft = savedAddDraftRef.current;
     savedAddDraftRef.current = null;
     if (draft) {
@@ -780,6 +790,16 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
     }
   };
 
+  const handleUpperStockQtyChange = (rawQty: number) => {
+    const safeQty = Math.max(activeEditProduct ? 0 : 1, rawQty);
+    setFormData(prev => ({ ...prev, stock_quantity: safeQty }));
+    if (safeQty >= 1) {
+      setSetVariants(curr =>
+        curr.map(v => (v.manualQtyEdited ? v : { ...v, quantity: safeQty }))
+      );
+    }
+  };
+
   const handleAddVariantRowForSize = (size: string) => {
     setSetVariants(curr => [
       ...curr,
@@ -787,7 +807,7 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
         id: `${size}_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
         size: size,
         color: '',
-        quantity: 1
+        quantity: Math.max(1, formData.stock_quantity || 1)
       }
     ]);
   };
@@ -807,7 +827,7 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
   };
 
   const handleVariantQtyChange = (id: string, qty: number) => {
-    setSetVariants(curr => curr.map(v => v.id === id ? { ...v, quantity: Math.max(1, qty) } : v));
+    setSetVariants(curr => curr.map(v => v.id === id ? { ...v, quantity: Math.max(1, qty), manualQtyEdited: true } : v));
   };
 
   const handleClearSizes = () => {
@@ -922,56 +942,124 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
 
     try {
       if (quickEditProduct) {
-        const effectiveMrp =
-          formData.mrp === quickEditProduct.selling_price || !formData.mrp
-            ? formData.selling_price
-            : formData.mrp;
         const addQty = Math.max(0, Math.floor(restockAddQty || 0));
-        const restockPayload = {
-          ...formData,
-          mrp: effectiveMrp,
-          size: selectedSizes[0] || '',
-          season: finalSeason,
-          speed_dial_code: formData.speed_dial_code.trim() || null,
-          is_speed_dial: !!formData.speed_dial_code.trim(),
-          vendor_code: formData.vendor_code || undefined,
-          add_stock_qty: addQty,
-          restock_reason: addQty > 0 ? `Quick Restock (+${addQty} pcs)` : 'Quick Inventory Update'
-        };
-        const res = await api.post(`/inventory/${quickEditProduct.id}/restock`, restockPayload);
-        const updated: Product = res.data;
+        const sellingChanged = Math.abs((formData.selling_price || 0) - (quickEditProduct.selling_price || 0)) > 0.01;
 
-        if (addQty > 0 && isBarcodeQueueEnabled && queueRestockStickers) {
-          const newStickerItem: FormBarcodeQueueItem = {
-            uid: `${updated.id}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-            productId: updated.id,
-            name: updated.name || formData.name.trim(),
-            barcode: updated.barcode || formData.barcode.trim(),
-            size: updated.size || selectedSizes[0] || undefined,
-            color: updated.color || formData.color || undefined,
-            styleCode: updated.fabric || formData.fabric || undefined,
-            mrp: updated.mrp || updated.selling_price || formData.selling_price,
-            copies: addQty
+        if (sellingChanged && priceChangeStrategy === 'NEW_BATCH') {
+          const batchQty = addQty > 0 ? addQty : Math.max(1, formData.stock_quantity || 1);
+          const enteredSd = (formData.speed_dial_code || '').trim();
+          const origSd = (quickEditProduct.speed_dial_code || '').trim();
+          const batchSd = enteredSd && enteredSd.toUpperCase() !== origSd.toUpperCase() ? enteredSd : null;
+          const batchPayload = {
+            ...formData,
+            barcode: '',
+            sku: `DLY-${Date.now().toString().slice(-6)}`,
+            stock_quantity: batchQty,
+            min_stock_alert: formData.min_stock_alert >= 0 ? formData.min_stock_alert : 3,
+            mrp: formData.selling_price,
+            size: selectedSizes[0] || '',
+            season: finalSeason,
+            speed_dial_code: batchSd,
+            is_speed_dial: !!batchSd,
+            vendor_code: formData.vendor_code || undefined
           };
-          setBarcodeQueue(prev => [...prev, newStickerItem]);
+          const res = await api.post('/inventory', batchPayload);
+          const createdBatch: Product = res.data;
+          if (muteOldBatchOnNew) {
+            try {
+              await api.patch(`/procurement/products/${quickEditProduct.id}/mute-alert`);
+            } catch (muteErr) {
+              console.error('Failed to mute old batch low stock alert', muteErr);
+            }
+          }
+
+          if (isBarcodeQueueEnabled && queueRestockStickers && batchQty > 0) {
+            const newStickerItem: FormBarcodeQueueItem = {
+              uid: `${createdBatch.id}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+              productId: createdBatch.id,
+              name: createdBatch.name || formData.name.trim(),
+              barcode: createdBatch.barcode,
+              size: createdBatch.size || selectedSizes[0] || undefined,
+              color: createdBatch.color || formData.color || undefined,
+              styleCode: createdBatch.fabric || formData.fabric || undefined,
+              mrp: createdBatch.mrp || createdBatch.selling_price || formData.selling_price,
+              copies: batchQty
+            };
+            setBarcodeQueue(prev => [...prev, newStickerItem]);
+          }
+
+          setSessionHighlightedIds(prev => [createdBatch.id, ...prev.filter(id => id !== createdBatch.id)]);
+          setLiveInventoryRefreshTick(t => t + 1);
+          onSaveSuccess();
+
+          setSuccessBanner(
+            `✓ Created New Price Batch "${createdBatch.name}" (${createdBatch.barcode} @ ₹${createdBatch.selling_price}) • Kept old ₹${quickEditProduct.selling_price} tags safe!`
+          );
+          setQuickEditProduct(null);
+          setRestockAddQty(0);
+          setPriceChangeStrategy('NEW_BATCH');
+          savedAddDraftRef.current = null;
+          resetFormForNewItem();
+          requestAnimationFrame(() => nameInputRef.current?.focus());
+          setTimeout(() => nameInputRef.current?.focus(), 60);
+        } else {
+          const effectiveMrp =
+            sellingChanged || formData.mrp === quickEditProduct.selling_price || !formData.mrp
+              ? formData.selling_price
+              : formData.mrp;
+          const restockPayload = {
+            ...formData,
+            mrp: effectiveMrp,
+            size: selectedSizes[0] || '',
+            season: finalSeason,
+            speed_dial_code: formData.speed_dial_code.trim() || null,
+            is_speed_dial: !!formData.speed_dial_code.trim(),
+            vendor_code: formData.vendor_code || undefined,
+            add_stock_qty: addQty,
+            restock_reason: addQty > 0 ? `Quick Restock (+${addQty} pcs)` : 'Quick Inventory Update'
+          };
+          const res = await api.post(`/inventory/${quickEditProduct.id}/restock`, restockPayload);
+          const updated: Product = res.data;
+
+          const existingShelfRetags = (sellingChanged && queueExistingRetagStickers && quickOldStock > 0) ? quickOldStock : 0;
+          const totalStickerCopies = addQty + existingShelfRetags;
+
+          if (totalStickerCopies > 0 && isBarcodeQueueEnabled && (queueRestockStickers || existingShelfRetags > 0)) {
+            const newStickerItem: FormBarcodeQueueItem = {
+              uid: `${updated.id}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+              productId: updated.id,
+              name: updated.name || formData.name.trim(),
+              barcode: updated.barcode || formData.barcode.trim(),
+              size: updated.size || selectedSizes[0] || undefined,
+              color: updated.color || formData.color || undefined,
+              styleCode: updated.fabric || formData.fabric || undefined,
+              mrp: updated.mrp || updated.selling_price || formData.selling_price,
+              copies: totalStickerCopies
+            };
+            setBarcodeQueue(prev => [...prev, newStickerItem]);
+          }
+
+          setSessionHighlightedIds(prev => [updated.id, ...prev.filter(id => id !== updated.id)]);
+          setLiveInventoryRefreshTick(t => t + 1);
+          onSaveSuccess();
+
+          const avcoDisplay = Number(updated.average_landed_cost ?? ((updated.purchase_price || 0) + (updated.transportation_cost || 0))).toFixed(2);
+          const stickerNote = totalStickerCopies > 0 && isBarcodeQueueEnabled && (queueRestockStickers || existingShelfRetags > 0)
+            ? ` • Queued ${totalStickerCopies} stickers${existingShelfRetags > 0 ? ` (incl. ${existingShelfRetags} shelf re-tags)` : ''} →`
+            : '';
+          const qtyMsg = addQty > 0
+            ? ` (+${addQty} → Stock: ${updated.stock_quantity} pcs, AVCO: ₹${avcoDisplay})${stickerNote}`
+            : ` (Stock: ${updated.stock_quantity} pcs)${stickerNote}`;
+
+          setSuccessBanner(`✓ Updated "${updated.name}"${qtyMsg} ? Ready for next new item!`);
+          setQuickEditProduct(null);
+          setRestockAddQty(0);
+          setPriceChangeStrategy('NEW_BATCH');
+          savedAddDraftRef.current = null;
+          resetFormForNewItem();
+          requestAnimationFrame(() => nameInputRef.current?.focus());
+          setTimeout(() => nameInputRef.current?.focus(), 60);
         }
-
-        setSessionHighlightedIds(prev => [updated.id, ...prev.filter(id => id !== updated.id)]);
-        setLiveInventoryRefreshTick(t => t + 1);
-        onSaveSuccess();
-
-        const avcoDisplay = Number(updated.average_landed_cost ?? ((updated.purchase_price || 0) + (updated.transportation_cost || 0))).toFixed(2);
-        const qtyMsg = addQty > 0
-          ? ` (+${addQty} → Stock: ${updated.stock_quantity} pcs, AVCO: ₹${avcoDisplay})${isBarcodeQueueEnabled && queueRestockStickers ? ` • Queued ${addQty} stickers →` : ''}`
-          : ` (Stock: ${updated.stock_quantity} pcs)`;
-
-        setSuccessBanner(`✓ Updated "${updated.name}"${qtyMsg} — Ready for next new item!`);
-        setQuickEditProduct(null);
-        setRestockAddQty(0);
-        savedAddDraftRef.current = null;
-        resetFormForNewItem();
-        requestAnimationFrame(() => nameInputRef.current?.focus());
-        setTimeout(() => nameInputRef.current?.focus(), 60);
       } else if (product) {
         const effectiveMrp =
           formData.mrp === product.selling_price || !formData.mrp
@@ -1186,6 +1274,13 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
             : ((quickOldStock * quickOldAvco) + (quickAddQty * quickIncomingCost)) / quickNewTotalStock)
         : quickOldAvco)
     : ((formData.purchase_price || 0) + (formData.transportation_cost || 0));
+
+  const isQuickPriceChanged = Boolean(
+    quickEditProduct && Math.abs((formData.selling_price || 0) - (quickEditProduct.selling_price || 0)) > 0.01
+  );
+  const isEditPriceChanged = Boolean(
+    product && !quickEditProduct && Math.abs((formData.selling_price || 0) - (product.selling_price || 0)) > 0.01
+  );
 
   // Minimized non-blocking Floating Dock ("Peek Inventory")
   if (isMinimized) {
@@ -1515,7 +1610,7 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
                   liveInventoryItems.map((item) => {
                     const isEditingThis = quickEditProduct?.id === item.id;
                     const isSessionFresh = sessionHighlightedIds.includes(item.id);
-                    const isLow = item.stock_quantity <= item.min_stock_alert;
+                    const isLow = (item.min_stock_alert ?? 3) >= 0 && item.stock_quantity <= item.min_stock_alert;
                     return (
                       <div
                         key={item.id}
@@ -1947,7 +2042,7 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
                         value={formData.stock_quantity || ''}
                         onFocus={(e) => e.currentTarget.select()}
                         onClick={(e) => e.currentTarget.select()}
-                        onChange={(e) => setFormData({ ...formData, stock_quantity: parseInt(e.target.value) || 1 })}
+                        onChange={(e) => handleUpperStockQtyChange(parseInt(e.target.value, 10) || 1)}
                         placeholder="1"
                         className="w-full h-8 px-2.5 font-mono font-bold bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 focus:border-pink-500 rounded-lg focus:outline-none"
                         min={product ? 0 : 1}
@@ -2353,29 +2448,42 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
                         />
                       )}
                     </div>
-                    <input
-                      type="number"
-                      value={formData.min_stock_alert}
-                      onFocus={(e) => e.currentTarget.select()}
-                      onClick={(e) => e.currentTarget.select()}
-                      onChange={(e) => {
-                        const raw = e.target.value;
-                        if (raw === '') {
-                          setFormData({ ...formData, min_stock_alert: 0 });
-                          if (!activeEditProduct) setLockedMinStockAlert(0);
-                          return;
-                        }
-                        const parsed = parseInt(raw, 10);
-                        const nextVal = Number.isNaN(parsed) ? 0 : Math.max(0, parsed);
-                        setFormData({
-                          ...formData,
-                          min_stock_alert: nextVal
-                        });
-                        if (!activeEditProduct) setLockedMinStockAlert(nextVal);
-                      }}
-                      className="w-full h-7 px-2 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 focus:border-pink-500 rounded-lg font-mono text-[11px] focus:outline-none"
-                      min="0"
-                    />
+                    {formData.min_stock_alert < 0 ? (
+                      <button
+                        type="button"
+                        tabIndex={-1}
+                        onClick={() => setFormData({ ...formData, min_stock_alert: 3 })}
+                        className="w-full h-7 px-2 bg-slate-100 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 hover:border-emerald-500 rounded-lg font-mono text-[10.5px] font-bold text-slate-600 dark:text-slate-300 flex items-center justify-between cursor-pointer"
+                        title="Low Stock alert is currently muted for this batch. Click to turn back on (3)."
+                      >
+                        <span>Alerts Off</span>
+                        <span className="text-emerald-600 dark:text-emerald-400">Turn On</span>
+                      </button>
+                    ) : (
+                      <input
+                        type="number"
+                        value={formData.min_stock_alert}
+                        onFocus={(e) => e.currentTarget.select()}
+                        onClick={(e) => e.currentTarget.select()}
+                        onChange={(e) => {
+                          const raw = e.target.value;
+                          if (raw === '') {
+                            setFormData({ ...formData, min_stock_alert: 0 });
+                            if (!activeEditProduct) setLockedMinStockAlert(0);
+                            return;
+                          }
+                          const parsed = parseInt(raw, 10);
+                          const nextVal = Number.isNaN(parsed) ? 0 : Math.max(0, parsed);
+                          setFormData({
+                            ...formData,
+                            min_stock_alert: nextVal
+                          });
+                          if (!activeEditProduct) setLockedMinStockAlert(nextVal);
+                        }}
+                        className="w-full h-7 px-2 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 focus:border-pink-500 rounded-lg font-mono text-[11px] focus:outline-none"
+                        min="0"
+                      />
+                    )}
                   </div>
 
                   <div>
@@ -2490,6 +2598,94 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
 
             </div>
 
+          {/* Smart Price-Change Guard Banner (Option 3) */}
+          {isQuickPriceChanged && quickEditProduct && (
+            <div className="mx-3 mb-2 p-2.5 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-800 space-y-2 shadow-xs">
+              <div className="flex items-start justify-between gap-2">
+                <div className="flex items-start gap-2">
+                  <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+                  <div className="text-[11px] leading-snug">
+                    <div className="font-bold text-amber-900 dark:text-amber-200">
+                      Selling Price Changed (₹{quickEditProduct.selling_price} → ₹{formData.selling_price}) ? Old Shelf Tag Mismatch Guard!
+                    </div>
+                    <div className="text-amber-800/90 dark:text-amber-300">
+                      Existing <strong>{quickOldStock}</strong> pcs on shelf carry barcode <strong className="font-mono">{quickEditProduct.barcode}</strong> printed at <strong>₹{quickEditProduct.selling_price}</strong>.
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  tabIndex={-1}
+                  onClick={() => setPriceChangeStrategy('NEW_BATCH')}
+                  className={`px-3 py-1.5 rounded-lg text-left border transition-all cursor-pointer ${
+                    priceChangeStrategy === 'NEW_BATCH'
+                      ? 'bg-amber-600 text-white border-amber-600 shadow-xs'
+                      : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 border-amber-200 dark:border-amber-800 hover:border-amber-400'
+                  }`}
+                >
+                  <div className="text-[11px] font-bold">
+                    1. Save as New Barcode Batch (Recommended)
+                  </div>
+                  <div className={`text-[9.5px] ${priceChangeStrategy === 'NEW_BATCH' ? 'text-amber-100' : 'text-slate-400'}`}>
+                    Fresh 890 barcode for +{quickAddQty > 0 ? quickAddQty : Math.max(1, formData.stock_quantity || 1)} pcs • keeps ₹{quickEditProduct.selling_price} shelf tags safe
+                  </div>
+                </button>
+
+                <button
+                  type="button"
+                  tabIndex={-1}
+                  onClick={() => setPriceChangeStrategy('UPDATE_EXISTING')}
+                  className={`px-3 py-1.5 rounded-lg text-left border transition-all cursor-pointer ${
+                    priceChangeStrategy === 'UPDATE_EXISTING'
+                      ? 'bg-slate-900 dark:bg-white text-white dark:text-slate-900 border-slate-900 shadow-xs'
+                      : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 border-amber-200 dark:border-amber-800 hover:border-slate-400'
+                  }`}
+                >
+                  <div className="text-[11px] font-bold">
+                    2. Update Existing &amp; Re-Tag Stock
+                  </div>
+                  <div className={`text-[9.5px] ${priceChangeStrategy === 'UPDATE_EXISTING' ? 'text-slate-300 dark:text-slate-600' : 'text-slate-400'}`}>
+                    Updates item to ₹{formData.selling_price} (Moving AVCO)
+                  </div>
+                </button>
+              </div>
+
+              {priceChangeStrategy === 'NEW_BATCH' && (
+                <label className="flex items-center gap-1.5 text-[11px] font-semibold text-amber-900 dark:text-amber-200 cursor-pointer pl-0.5">
+                  <input
+                    type="checkbox"
+                    checked={muteOldBatchOnNew}
+                    onChange={(e) => setMuteOldBatchOnNew(e.target.checked)}
+                    className="w-3.5 h-3.5 text-amber-600 rounded"
+                  />
+                  <span>Hide old ₹{quickEditProduct.selling_price} batch ({quickEditProduct.barcode}) from Low Stock alerts</span>
+                </label>
+              )}
+
+              {priceChangeStrategy === 'UPDATE_EXISTING' && quickOldStock > 0 && isBarcodeQueueEnabled && (
+                <label className="flex items-center gap-1.5 text-[11px] font-semibold text-amber-900 dark:text-amber-200 cursor-pointer pl-0.5">
+                  <input
+                    type="checkbox"
+                    checked={queueExistingRetagStickers}
+                    onChange={(e) => setQueueExistingRetagStickers(e.target.checked)}
+                    className="w-3.5 h-3.5 text-amber-600 rounded"
+                  />
+                  <span>Also queue +{quickOldStock} re-tag stickers for existing shelf pieces (Total stickers: {quickAddQty + quickOldStock})</span>
+                </label>
+              )}
+            </div>
+          )}
+
+          {isEditPriceChanged && product && (
+            <div className="mx-3 mb-2 px-3 py-2 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 flex items-center gap-2 text-[11px] text-amber-800 dark:text-amber-300 font-medium">
+              <AlertTriangle className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+              <span>Selling price changed (₹{product.selling_price} → ₹{formData.selling_price}) ? remember to print updated ₹{formData.selling_price} barcode stickers for shelf pieces.</span>
+            </div>
+          )}
+
           {/* Sticky Footer Submit Action */}
           <div className="px-4 py-2.5 bg-slate-50 dark:bg-slate-800/80 border-t border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2">
             <div className="flex items-center flex-wrap gap-3 text-xs font-mono text-slate-500">
@@ -2552,7 +2748,9 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
                 {isSubmitting
                   ? 'Saving...'
                   : quickEditProduct
-                  ? (quickAddQty > 0 ? `Update & +${quickAddQty} Stock` : 'Update & Continue')
+                  ? (isQuickPriceChanged && priceChangeStrategy === 'NEW_BATCH'
+                      ? `Save New Batch (+${quickAddQty > 0 ? quickAddQty : Math.max(1, formData.stock_quantity || 1)} pcs)`
+                      : quickAddQty > 0 ? `Update & +${quickAddQty} Stock` : 'Update & Continue')
                   : product
                   ? 'Update Product'
                   : '+ Save Product'}

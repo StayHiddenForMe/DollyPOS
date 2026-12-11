@@ -23,6 +23,7 @@ def get_alerts_summary(current_user: User = Depends(get_current_user), db: Sessi
     # 1. Low stock alerts
     low_stock_products = db.query(Product).filter(
         Product.is_active == True,
+        Product.min_stock_alert >= 0,
         Product.stock_quantity <= Product.min_stock_alert
     ).limit(10).all()
 

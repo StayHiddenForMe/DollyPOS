@@ -35,6 +35,7 @@ import { ProductFormModal } from '../components/inventory/ProductFormModal';
 import { LabelPreviewModal } from '../components/barcode/LabelPreviewModal';
 import { PriceHistoryModal } from '../components/inventory/PriceHistoryModal';
 import { DeletedProductsModal } from '../components/inventory/DeletedProductsModal';
+import { ProductIdCardModal } from '../components/inventory/ProductIdCardModal';
 
 type SortField = 'id' | 'name' | 'size' | 'cost' | 'selling_price' | 'stock' | 'barcode';
 type SortOrder = 'asc' | 'desc';
@@ -92,6 +93,7 @@ export const InventoryPage: React.FC = () => {
   const [labelProduct, setLabelProduct] = useState<Product | null>(null);
   const [historyProduct, setHistoryProduct] = useState<Product | null>(null);
   const [isDeletedModalOpen, setIsDeletedModalOpen] = useState(false);
+  const [viewIdCardProduct, setViewIdCardProduct] = useState<Product | null>(null);
 
   // Inline Speed Dial Quick Edit
   const [editingSpeedDialId, setEditingSpeedDialId] = useState<number | null>(null);
@@ -605,15 +607,24 @@ export const InventoryPage: React.FC = () => {
                 </tr>
               ) : (
                 sortedProducts.map((p) => {
-                  const isLow = p.stock_quantity <= p.min_stock_alert;
+                  const isLow = (p.min_stock_alert ?? 3) >= 0 && p.stock_quantity <= p.min_stock_alert;
                   return (
-                    <tr key={p.id} className={`hover:bg-slate-50 dark:hover:bg-slate-800/40 transition-colors ${
-                      isLow ? 'bg-rose-50/20' : ''
-                    }`}>
+                    <tr
+                      key={p.id}
+                      onClick={(e) => {
+                        const target = e.target as HTMLElement;
+                        if (target?.closest('button,input,select,a,[data-no-row-click]')) return;
+                        if (window.getSelection()?.toString()) return;
+                        setViewIdCardProduct(p);
+                      }}
+                      className={`hover:bg-slate-50 dark:hover:bg-slate-800/40 transition-colors cursor-pointer group/row ${
+                        isLow ? 'bg-rose-50/20' : ''
+                      }`}
+                    >
                       {/* Barcode with 1-Click Copy */}
                       <td className="py-2.5 px-3 font-mono font-bold text-slate-700 dark:text-slate-300">
                         <div className="flex items-center space-x-1.5 group">
-                          <span className="select-text cursor-text">{p.barcode}</span>
+                          <span data-no-row-click className="select-text cursor-text">{p.barcode}</span>
                           <button
                             type="button"
                             onClick={(e) => {
@@ -635,7 +646,7 @@ export const InventoryPage: React.FC = () => {
                       </td>
 
                       {/* Product Name (Width controlled for clean fit) */}
-                      <td className="py-2.5 px-3 font-semibold text-slate-900 dark:text-white max-w-[200px] truncate" title={p.name}>
+                      <td className="py-2.5 px-3 font-semibold text-slate-900 dark:text-white group-hover/row:text-pink-600 dark:group-hover/row:text-pink-400 transition-colors max-w-[200px] truncate" title={`${p.name} (Click to view Product ID Card)`}>
                         {formatDisplayName(p.name)}
                         {p.vendor_code && (
                           <span className="text-[10px] text-pink-500 font-mono block">Vendor: {p.vendor_code}</span>
@@ -889,6 +900,16 @@ export const InventoryPage: React.FC = () => {
           onClose={() => setHistoryProduct(null)}
         />
       )}
+
+      {/* Product ID Card Quick-View Modal */}
+      <ProductIdCardModal
+        isOpen={!!viewIdCardProduct}
+        product={viewIdCardProduct}
+        onClose={() => setViewIdCardProduct(null)}
+        onEdit={(prod) => handleEdit(prod)}
+        onPrintLabel={(prod) => setLabelProduct(prod)}
+        onViewHistory={(prod) => setHistoryProduct(prod)}
+      />
 
       {/* Deleted Products Trash & Restore Modal */}
       <DeletedProductsModal

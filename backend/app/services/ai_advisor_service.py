@@ -56,7 +56,7 @@ class AIAdvisorService:
                 days_left = 999 if p.stock_quantity > 0 else 0
 
             # If stock is critically low or will exhaust within 10 days
-            if p.stock_quantity <= p.min_stock_alert or (daily_velocity > 0 and days_left <= 10):
+            if (p.min_stock_alert >= 0 and p.stock_quantity <= p.min_stock_alert) or (daily_velocity > 0 and days_left <= 10):
                 # Suggested reorder quantity (enough for 30 days buffer)
                 suggested_qty = max(p.min_stock_alert * 2, int(daily_velocity * 30) - p.stock_quantity)
                 

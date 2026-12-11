@@ -8,9 +8,11 @@ import { OWNER_SIGNATURE_FOOTER } from '../../config/branding';
 interface ThermalReceiptViewProps {
   receiptData: any;
   onClose: () => void;
+  embedded?: boolean;
+  disableHotkeys?: boolean;
 }
 
-export const ThermalReceiptView: React.FC<ThermalReceiptViewProps> = ({ receiptData, onClose }) => {
+export const ThermalReceiptView: React.FC<ThermalReceiptViewProps> = ({ receiptData, onClose, embedded = false, disableHotkeys = false }) => {
   const receiptRef = useRef<HTMLDivElement>(null);
   const { settings } = useSettingStore();
 
@@ -20,6 +22,7 @@ export const ThermalReceiptView: React.FC<ThermalReceiptViewProps> = ({ receiptD
 
   // Keyboard navigation: Enter to Print, Escape to Close
   useEffect(() => {
+    if (disableHotkeys) return;
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.preventDefault();
@@ -31,7 +34,7 @@ export const ThermalReceiptView: React.FC<ThermalReceiptViewProps> = ({ receiptD
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [onClose]);
+  }, [onClose, disableHotkeys]);
 
   if (!receiptData) return null;
 
@@ -71,8 +74,8 @@ export const ThermalReceiptView: React.FC<ThermalReceiptViewProps> = ({ receiptD
   const printWidth = is58mm ? '48mm' : '72mm';
   const pageWidth = is58mm ? '58mm' : 'auto';
 
-  return (
-    <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center z-50 p-4 select-none animate-in fade-in duration-150">
+  const receiptCard = (
+    <>
       {/* Embedded High-Contrast Print Styles for Sharp Jet-Black Thermal Output */}
       <style>{`
         @media print {
@@ -117,8 +120,9 @@ export const ThermalReceiptView: React.FC<ThermalReceiptViewProps> = ({ receiptD
         }
       `}</style>
 
-      <div className="bg-white dark:bg-slate-900 rounded-3xl shadow-2xl border border-slate-200 dark:border-slate-800 w-full max-w-lg overflow-hidden flex flex-col max-h-[92vh]">
+      <div className={embedded ? "flex flex-col flex-1 min-h-0 overflow-hidden" : "bg-white dark:bg-slate-900 rounded-3xl shadow-2xl border border-slate-200 dark:border-slate-800 w-full max-w-lg overflow-hidden flex flex-col max-h-[92vh]"}>
         {/* Modal Header */}
+        {!embedded && (
         <div className="p-3 sm:p-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between bg-slate-50 dark:bg-slate-800/60">
           <div>
             <h3 className="font-bold text-sm text-slate-800 dark:text-white flex items-center gap-2">
@@ -134,9 +138,10 @@ export const ThermalReceiptView: React.FC<ThermalReceiptViewProps> = ({ receiptD
             <X className="w-5 h-5" />
           </button>
         </div>
+        )}
 
         {/* Printable Thermal Receipt Container */}
-        <div className="p-6 overflow-y-auto flex-1 bg-slate-100 dark:bg-slate-950 flex justify-center">
+        <div className={embedded ? "p-4 overflow-y-auto flex-1 bg-slate-100 dark:bg-slate-950 flex justify-center" : "p-6 overflow-y-auto flex-1 bg-slate-100 dark:bg-slate-950 flex justify-center"}>
           <div 
             id="printable-receipt"
             ref={receiptRef}
@@ -387,7 +392,7 @@ export const ThermalReceiptView: React.FC<ThermalReceiptViewProps> = ({ receiptD
             )}
 
             {/* Dynamic UPI QR Embedded */}
-            {receiptData.upi_qr_base64 && receiptData.show_upi_qr_on_bill !== false && (
+            {receiptData.upi_qr_base64 && receiptData.show_upi_qr_on_bill !== false && ['UPI', 'SPLIT'].includes(String(receiptData.payment_mode || '').toUpperCase()) && (
               <div className="py-2.5 flex flex-col items-center justify-center border-b border-dashed border-black">
                 <img 
                   src={receiptData.upi_qr_base64} 
@@ -498,6 +503,16 @@ export const ThermalReceiptView: React.FC<ThermalReceiptViewProps> = ({ receiptD
           </div>
         </div>
       </div>
+    </>
+  );
+
+  if (embedded) {
+    return receiptCard;
+  }
+
+  return (
+    <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center z-50 p-4 select-none animate-in fade-in duration-150">
+      {receiptCard}
     </div>
   );
 };

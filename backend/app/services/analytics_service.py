@@ -122,6 +122,7 @@ class AnalyticsService:
         # 4. Low stock count
         low_stock_count = db.query(func.count(Product.id)).filter(
             Product.is_active == True,
+            Product.min_stock_alert >= 0,
             Product.stock_quantity <= Product.min_stock_alert
         ).scalar() or 0
 
