@@ -6,12 +6,14 @@ interface UnlistedItemModalProps {
   isOpen: boolean;
   onClose: () => void;
   initialName?: string;
+  initialQuantity?: number;
 }
 
 export const UnlistedItemModal: React.FC<UnlistedItemModalProps> = ({
   isOpen,
   onClose,
-  initialName = ''
+  initialName = '',
+  initialQuantity = 1
 }) => {
   const [name, setName] = useState('');
   const [price, setPrice] = useState<string>('');
@@ -28,7 +30,7 @@ export const UnlistedItemModal: React.FC<UnlistedItemModalProps> = ({
       setName(cleanInit);
       setPrice('');
       setCostPrice('');
-      setQuantity(1);
+      setQuantity(initialQuantity && initialQuantity >= 1 ? initialQuantity : 1);
 
       setTimeout(() => {
         if (cleanInit) {
@@ -38,7 +40,7 @@ export const UnlistedItemModal: React.FC<UnlistedItemModalProps> = ({
         }
       }, 20);
     }
-  }, [isOpen, initialName]);
+  }, [isOpen, initialName, initialQuantity]);
 
   useEffect(() => {
     if (!isOpen) return;

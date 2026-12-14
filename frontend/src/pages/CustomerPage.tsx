@@ -147,6 +147,12 @@ export const CustomerPage: React.FC = () => {
     setIsModalOpen(true);
   };
 
+  useEffect(() => {
+    const onShortcutNew = () => handleOpenAdd();
+    window.addEventListener('dollypos:shortcut-new', onShortcutNew);
+    return () => window.removeEventListener('dollypos:shortcut-new', onShortcutNew);
+  }, []);
+
   const handleOpenEdit = (c: Customer) => {
     setEditingCustomer(c);
     setFormData({
@@ -350,6 +356,7 @@ export const CustomerPage: React.FC = () => {
             value={search}
             onChange={(e) => setSearch(e.target.value)}
             placeholder="Search by Customer Name, Mobile Phone, City..."
+            data-shortcut-search="true"
             className="w-full pl-9 pr-3 py-1.5 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl focus:border-pink-500 focus:outline-none font-mono"
           />
         </div>

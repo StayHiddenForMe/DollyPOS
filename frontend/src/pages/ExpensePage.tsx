@@ -57,6 +57,12 @@ export const ExpensePage: React.FC = () => {
     fetchExpenses();
   }, [period, selectedCategory, startDate, endDate]);
 
+  useEffect(() => {
+    const onShortcutNew = () => setIsAddModalOpen(true);
+    window.addEventListener('dollypos:shortcut-new', onShortcutNew);
+    return () => window.removeEventListener('dollypos:shortcut-new', onShortcutNew);
+  }, []);
+
   // Close modal on Escape key
   useEffect(() => {
     if (!isAddModalOpen) return;
@@ -264,6 +270,7 @@ export const ExpensePage: React.FC = () => {
           <input
             type="text"
             placeholder="Search title, payee, notes..."
+            data-shortcut-search="true"
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
             className="w-full pl-8 pr-3 py-1 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-xs font-semibold focus:outline-none focus:border-pink-500 font-mono"

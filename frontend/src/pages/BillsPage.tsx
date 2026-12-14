@@ -381,6 +381,7 @@ export const BillsPage: React.FC = () => {
             <Search className="w-4 h-4 absolute left-3 top-2.5 text-slate-400" />
             <input
               type="text"
+              data-shortcut-search="true"
               placeholder="Search 001 / 1207 / Phone / Name..."
               value={search}
               onChange={(e) => setSearch(e.target.value)}

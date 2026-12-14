@@ -150,6 +150,19 @@ export const ProcurementPlannerPage: React.FC = () => {
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [isLogModalOpen, editingNote, restockItem]);
 
+  useEffect(() => {
+    const onShortcutNew = () => {
+      if (activeTab === 'BUYING_NOTES') {
+        itemNameInputRef.current?.focus();
+        itemNameInputRef.current?.select();
+      } else {
+        setIsLogModalOpen(true);
+      }
+    };
+    window.addEventListener('dollypos:shortcut-new', onShortcutNew);
+    return () => window.removeEventListener('dollypos:shortcut-new', onShortcutNew);
+  }, [activeTab]);
+
   const [isSyncing, setIsSyncing] = useState(false);
 
   // Gentle background auto-refresh every 10 seconds to pull changes from mobile
@@ -911,6 +924,7 @@ export const ProcurementPlannerPage: React.FC = () => {
                     value={searchTerm}
                     onChange={(e) => setSearchTerm(e.target.value)}
                     placeholder="Filter by product name, barcode, size..."
+                  data-shortcut-search="true"
                     className="w-full pl-8 pr-2.5 py-1.5 bg-white dark:bg-slate-900 border rounded-xl text-xs font-medium focus:outline-none focus:border-pink-500"
                   />
                 </div>
@@ -1291,6 +1305,7 @@ export const ProcurementPlannerPage: React.FC = () => {
                   <input
                     type="text"
                     placeholder="Search buying notes..."
+                      data-shortcut-search="true"
                     value={notesSearch}
                     onChange={(e) => setNotesSearch(e.target.value)}
                     className="w-full pl-8 pr-3 py-1.5 bg-slate-50 dark:bg-slate-800 border rounded-xl text-xs font-semibold focus:outline-none focus:border-pink-500"

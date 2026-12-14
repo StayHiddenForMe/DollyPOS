@@ -32,12 +32,12 @@ export const CartItemRow: React.FC<CartItemRowProps> = ({ item, index, isSelecte
       }`}
     >
       {/* Index */}
-      <td className="py-2.5 px-3 text-xs font-mono text-slate-400 w-10 text-center">
+      <td className="py-1.5 px-3 text-xs font-mono text-slate-400 w-10 text-center">
         {index + 1}
       </td>
 
       {/* Item Details */}
-      <td className="py-2.5 px-3">
+      <td className="py-1.5 px-3">
         <div className="flex flex-col">
           <span className="font-semibold text-sm text-slate-800 dark:text-white leading-snug">
             {formatDisplayName(item.item_name)}
@@ -70,7 +70,7 @@ export const CartItemRow: React.FC<CartItemRowProps> = ({ item, index, isSelecte
       </td>
 
       {/* Unit Price */}
-      <td className="py-2.5 px-3 text-right w-28" onClick={(e) => e.stopPropagation()}>
+      <td className="py-1.5 px-3 text-right w-28" onClick={(e) => e.stopPropagation()}>
         <div className="flex items-center justify-end space-x-1">
           <span className="text-xs text-slate-400">₹</span>
           <input
@@ -88,13 +88,13 @@ export const CartItemRow: React.FC<CartItemRowProps> = ({ item, index, isSelecte
       </td>
 
       {/* Quantity adjustment buttons */}
-      <td className="py-2.5 px-3 w-36" onClick={(e) => e.stopPropagation()}>
-        <div className="flex items-center justify-center space-x-1 bg-slate-100 dark:bg-slate-800 p-1 rounded-lg border border-slate-200 dark:border-slate-700 w-fit mx-auto">
+      <td className="py-1.5 px-3 w-36" onClick={(e) => e.stopPropagation()}>
+        <div className="flex items-center justify-center space-x-1 bg-slate-100 dark:bg-slate-800 p-0.5 rounded-lg border border-slate-200 dark:border-slate-700 w-fit mx-auto">
           <button
             type="button"
             tabIndex={-1}
             onClick={() => updateQuantity(item.cart_item_id, item.quantity - 1)}
-            className="w-7 h-7 flex items-center justify-center rounded bg-white dark:bg-slate-700 text-slate-700 dark:text-slate-200 hover:bg-pink-50 hover:text-pink-600 shadow-xs active:scale-95 transition-all font-bold"
+            className="w-6 h-6 flex items-center justify-center rounded bg-white dark:bg-slate-700 text-slate-700 dark:text-slate-200 hover:bg-pink-50 hover:text-pink-600 shadow-xs active:scale-95 transition-all font-bold"
             title="Decrease"
           >
             <Minus className="w-3.5 h-3.5" />
@@ -108,7 +108,7 @@ export const CartItemRow: React.FC<CartItemRowProps> = ({ item, index, isSelecte
             onFocus={(e) => e.target.select()}
             onClick={(e) => (e.target as HTMLInputElement).select()}
             onChange={(e) => updateQuantity(item.cart_item_id, parseInt(e.target.value) || 1)}
-            className="w-10 text-center font-bold text-sm bg-transparent focus:outline-none font-mono selection:bg-pink-500 selection:text-white"
+            className="w-9 text-center font-bold text-xs bg-transparent focus:outline-none font-mono selection:bg-pink-500 selection:text-white"
             min="1"
           />
 
@@ -116,16 +116,37 @@ export const CartItemRow: React.FC<CartItemRowProps> = ({ item, index, isSelecte
             type="button"
             tabIndex={-1}
             onClick={() => updateQuantity(item.cart_item_id, item.quantity + 1)}
-            className="w-7 h-7 flex items-center justify-center rounded bg-white dark:bg-slate-700 text-slate-700 dark:text-slate-200 hover:bg-pink-50 hover:text-pink-600 shadow-xs active:scale-95 transition-all font-bold"
+            className="w-6 h-6 flex items-center justify-center rounded bg-white dark:bg-slate-700 text-slate-700 dark:text-slate-200 hover:bg-pink-50 hover:text-pink-600 shadow-xs active:scale-95 transition-all font-bold"
             title="Increase"
           >
             <Plus className="w-3.5 h-3.5" />
           </button>
         </div>
+        <div className="flex items-center justify-center gap-1 mt-0.5">
+          {[3, 6, 9, 12].map((q) => (
+            <button
+              key={q}
+              type="button"
+              tabIndex={-1}
+              onClick={(e) => {
+                e.stopPropagation();
+                updateQuantity(item.cart_item_id, q);
+              }}
+              className={`px-1.5 py-0 rounded text-[10px] leading-4 font-mono font-bold border transition-all cursor-pointer ${
+                item.quantity === q
+                  ? 'bg-pink-600 text-white border-pink-600 shadow-2xs'
+                  : 'bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:border-pink-400 hover:text-pink-600'
+              }`}
+              title={`Set quantity to ${q} pcs`}
+            >
+              {q}
+            </button>
+          ))}
+        </div>
       </td>
 
       {/* Item Discount */}
-      <td className="py-2.5 px-3 text-right w-24" onClick={(e) => e.stopPropagation()}>
+      <td className="py-1.5 px-3 text-right w-24" onClick={(e) => e.stopPropagation()}>
         <div className="flex items-center justify-end space-x-1">
           <span className="text-xs text-slate-400">-₹</span>
           <input
@@ -143,12 +164,12 @@ export const CartItemRow: React.FC<CartItemRowProps> = ({ item, index, isSelecte
       </td>
 
       {/* Row Total */}
-      <td className="py-2.5 px-3 text-right font-bold text-sm text-slate-900 dark:text-white w-28 font-mono">
+      <td className="py-1.5 px-3 text-right font-bold text-sm text-slate-900 dark:text-white w-28 font-mono">
         {formatINR(item.total_price)}
       </td>
 
       {/* Action Remove */}
-      <td className="py-2.5 px-2 text-center w-10" onClick={(e) => e.stopPropagation()}>
+      <td className="py-1.5 px-2 text-center w-10" onClick={(e) => e.stopPropagation()}>
         <button
           type="button"
           tabIndex={-1}

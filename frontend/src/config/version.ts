@@ -6,18 +6,22 @@ export interface VersionRelease {
 }
 
 export const APP_VERSION = 'v2.7.0';
-export const RELEASE_DATE = '2026-12-11';
+export const RELEASE_DATE = '2026-12-14';
 
 export const VERSION_HISTORY: VersionRelease[] = [
   {
     version: 'v2.7.0',
-    date: '2026-12-11',
-    title: 'Smart Price-Change Barcode Guard & Streamlined Quick Restock',
+    date: '2026-12-14',
+    title: 'Smart Price-Change Guard, Bunch Billing, Global Shortcuts & Workflow Polish',
     highlights: [
       'Smart Price-Change Guard in Quick Restock (Inventory & Buying Planner): Automatically detects when Selling Price changes on restock and warns about old shelf barcode tags, offering 1-click "Save as New Barcode Batch" (fresh 890 barcode keeping old price batch untouched) or "Update Existing & Re-Tag Shelf Stock"',
       'Moving AVCO Ledger Integration in Buying & Demand Planner Quick Restock: Quick restocks from Low Stock Buying Sheet & Buying Notes now update Moving AVCO cost and inventory movement logs automatically',
       'Removed MRP Input Clutter in Buying Planner Quick Restock: Simplified modal down to Cost Price (₹) and Selling Price (₹) while keeping MRP synced automatically for barcode sticker printing',
-      'Smart Low-Stock Dismissal & Muted Alerts Manager: Saving a New Barcode Batch automatically hides the old price batch from Low Stock alerts while keeping old barcodes 100% billable; Buying & Demand Planner also supports 1-click Dismiss and Restore Alerts anytime'
+      'Smart Low-Stock Dismissal & Muted Alerts Manager: Saving a New Barcode Batch automatically hides the old price batch from Low Stock alerts while keeping old barcodes 100% billable; Buying & Demand Planner also supports 1-click Dismiss and Restore Alerts anytime',
+      'Fast Bunch Quantity Billing (N*Code Multiplier & 3/6/9/12 Pills): Type 6* or 12* before scanning barcodes, speed dials, or searching items to add whole bunches directly in 1 step, plus tap 3, 6, 9, or 12 quick quantity pills directly on any cart row',
+      'Global Navigation & Counter Shortcuts: Swapped F8 (UPI QR) and F9 (Cash), added instant Alt+B/I/L/R/P/D/K/E/M/S page switching, Alt+T Sidebar Pin/Unpin, Settings Shift+C (Categories) & Shift+M (Mobile Connect), Alt+N context Quick Add, "/" page search focus, and Shift+? Shortcuts Cheat Sheet modal',
+      'Persistent Paused Add Product & Compact Cart Rows: Switching to Billing (Alt+B) auto-docks open Add Product forms cleanly without losing typed fields, locks, Set Breakdown rows, or sticker queues until you click Resume Form; tightened billing cart row height for more visible items',
+      'Inventory Scroll Preservation & Barcode Studio Badges: Updating or editing a product in Inventory now refreshes in place without resetting scroll position; Barcode Studio now displays Stock Qty, Style Short Codes (e.g. H/S, R/N), and Speed Dial codes directly in both catalog selector and print queue'
     ]
   },
   {

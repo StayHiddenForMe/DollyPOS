@@ -1,12 +1,16 @@
-import React, { useEffect } from 'react';
-import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
+import React, { useEffect, useRef } from 'react';
+import { BrowserRouter, Routes, Route, Navigate, useLocation } from 'react-router-dom';
 import { useAuthStore } from './store/authStore';
 import { useSettingStore } from './store/settingStore';
+import { useProductFormStore } from './store/productFormStore';
+import api from './utils/api';
 
 import { Navbar } from './components/layout/Navbar';
 import { Sidebar } from './components/layout/Sidebar';
 import { Statusbar } from './components/layout/Statusbar';
 import { TopLoadingBar } from './components/layout/TopLoadingBar';
+import { GlobalShortcutsHandler } from './components/layout/GlobalShortcutsHandler';
+import { ProductFormModal } from './components/inventory/ProductFormModal';
 
 import { LoginPage } from './pages/LoginPage';
 import { BillingPage } from './pages/BillingPage';
@@ -29,12 +33,42 @@ import { ProcurementPlannerPage } from './pages/ProcurementPlannerPage';
 const ProtectedLayout: React.FC = () => {
   const { isAuthenticated, isCashier } = useAuthStore();
   const { fetchSettings } = useSettingStore();
+  const location = useLocation();
+  const {
+    isOpen: isProductFormOpen,
+    isMinimized: isProductFormMinimized,
+    editingProduct,
+    externalQuickEditProduct,
+    categories: productFormCategories,
+    setCategories: setProductFormCategories,
+    setMinimized: setProductFormMinimized,
+    clearExternalQuickEdit,
+    closeForm: closeProductForm,
+  } = useProductFormStore();
+  const prevPathnameRef = useRef(location.pathname);
 
   useEffect(() => {
     if (isAuthenticated) {
       fetchSettings();
     }
   }, [isAuthenticated, fetchSettings]);
+
+  // Auto-minimize open Add/Edit Product form when switching routes (e.g. Alt+B for urgent billing)
+  // Keeps form docked in bottom-right corner across pages until user explicitly clicks Resume Form
+  useEffect(() => {
+    if (prevPathnameRef.current !== location.pathname) {
+      if (isProductFormOpen && !isProductFormMinimized) {
+        setProductFormMinimized(true);
+      }
+      prevPathnameRef.current = location.pathname;
+    }
+  }, [location.pathname, isProductFormOpen, isProductFormMinimized, setProductFormMinimized]);
+
+  useEffect(() => {
+    if (isAuthenticated && isProductFormOpen && productFormCategories.length === 0) {
+      api.get('/categories').then((res) => setProductFormCategories(res.data)).catch(() => {});
+    }
+  }, [isAuthenticated, isProductFormOpen, productFormCategories.length, setProductFormCategories]);
 
   if (!isAuthenticated) {
     return <Navigate to="/login" replace />;
@@ -48,6 +82,7 @@ const ProtectedLayout: React.FC = () => {
   return (
     <div className="h-screen w-screen flex flex-col bg-slate-100 dark:bg-slate-950 text-slate-900 dark:text-slate-100 overflow-hidden font-sans">
       <TopLoadingBar />
+      <GlobalShortcutsHandler />
       <Navbar />
       <div className="flex-1 flex overflow-hidden min-h-0">
         <Sidebar />
@@ -75,6 +110,21 @@ const ProtectedLayout: React.FC = () => {
         </main>
       </div>
       <Statusbar />
+      {isProductFormOpen && (
+        <ProductFormModal
+          isOpen={isProductFormOpen}
+          product={editingProduct}
+          categories={productFormCategories}
+          isMinimized={isProductFormMinimized}
+          onMinimizeChange={setProductFormMinimized}
+          externalQuickEditProduct={externalQuickEditProduct}
+          onExternalQuickEditHandled={clearExternalQuickEdit}
+          onClose={closeProductForm}
+          onSaveSuccess={() => {
+            window.dispatchEvent(new CustomEvent('dollypos:inventory-updated'));
+          }}
+        />
+      )}
     </div>
   );
 };

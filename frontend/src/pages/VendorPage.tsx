@@ -166,6 +166,12 @@ export const VendorPage: React.FC = () => {
     setIsModalOpen(true);
   };
 
+  useEffect(() => {
+    const onShortcutNew = () => handleOpenAdd();
+    window.addEventListener('dollypos:shortcut-new', onShortcutNew);
+    return () => window.removeEventListener('dollypos:shortcut-new', onShortcutNew);
+  }, []);
+
   const handleOpenEdit = (vendor: Vendor) => {
     setEditingVendor(vendor);
     setFormData({
@@ -328,6 +334,7 @@ export const VendorPage: React.FC = () => {
             value={search}
             onChange={(e) => setSearch(e.target.value)}
             placeholder="Search Supplier by Name, Firm, Shortcode (SUR01), Phone, City..."
+            data-shortcut-search="true"
             className="w-full pl-9 pr-3 py-1.5 bg-slate-50 dark:bg-slate-800 border rounded-xl font-mono text-xs focus:outline-none focus:border-pink-500"
           />
         </div>

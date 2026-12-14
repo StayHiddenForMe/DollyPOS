@@ -320,10 +320,10 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
         handleCompletePayment();
       } else if (e.key === 'F8') {
         e.preventDefault();
-        handleModeChange('CASH');
+        handleModeChange('UPI');
       } else if (e.key === 'F9') {
         e.preventDefault();
-        handleModeChange('UPI');
+        handleModeChange('CASH');
       } else if (e.key === 'F10') {
         e.preventDefault();
         handleModeChange('SPLIT');
@@ -449,8 +449,8 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
             </label>
             <div className="grid grid-cols-5 gap-2.5">
               {[
-                { id: 'CASH', label: 'Cash (F8)', icon: Banknote, color: 'text-emerald-500' },
-                { id: 'UPI', label: 'UPI QR (F9)', icon: QrCode, color: 'text-pink-500' },
+                { id: 'UPI', label: 'UPI QR (F8)', icon: QrCode, color: 'text-pink-500' },
+                { id: 'CASH', label: 'Cash (F9)', icon: Banknote, color: 'text-emerald-500' },
                 { id: 'SPLIT', label: 'Split (F10)', icon: Share2, color: 'text-purple-500' },
                 { id: 'CARD', label: 'Card POS', icon: CreditCard, color: 'text-blue-500' },
                 { id: 'CREDIT_KHATA', label: 'Khata Due', icon: Users, color: 'text-amber-500' },

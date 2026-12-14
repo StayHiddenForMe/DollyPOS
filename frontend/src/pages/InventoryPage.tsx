@@ -2,6 +2,7 @@ import React, { useState, useEffect, useMemo, useRef } from 'react';
 import api from '../utils/api';
 import { Product, Category } from '../types';
 import { useAuthStore } from '../store/authStore';
+import { useProductFormStore } from '../store/productFormStore';
 import { 
   Package, 
   Search, 
@@ -31,7 +32,6 @@ import {
   Eye
 } from 'lucide-react';
 import { formatINR, formatDisplayName } from '../utils/formatters';
-import { ProductFormModal } from '../components/inventory/ProductFormModal';
 import { LabelPreviewModal } from '../components/barcode/LabelPreviewModal';
 import { PriceHistoryModal } from '../components/inventory/PriceHistoryModal';
 import { DeletedProductsModal } from '../components/inventory/DeletedProductsModal';
@@ -84,12 +84,18 @@ export const InventoryPage: React.FC = () => {
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(50);
   const [total, setTotal] = useState(0);
+  const tableScrollRef = useRef<HTMLDivElement>(null);
 
-  // Modals
-  const [isFormOpen, setIsFormOpen] = useState(false);
-  const [isFormMinimized, setIsFormMinimized] = useState(false);
-  const [editingProduct, setEditingProduct] = useState<Product | null>(null);
-  const [externalQuickEditProduct, setExternalQuickEditProduct] = useState<Product | null>(null);
+  // Modals (global Add/Edit state persists across routes e.g. Alt+B urgent billing)
+  const {
+    isOpen: isFormOpen,
+    isMinimized: isFormMinimized,
+    editingProduct,
+    openAddForm,
+    openEditForm,
+    setMinimized: setIsFormMinimized,
+    setCategories: setStoreCategories,
+  } = useProductFormStore();
   const [labelProduct, setLabelProduct] = useState<Product | null>(null);
   const [historyProduct, setHistoryProduct] = useState<Product | null>(null);
   const [isDeletedModalOpen, setIsDeletedModalOpen] = useState(false);
@@ -164,6 +170,7 @@ export const InventoryPage: React.FC = () => {
     try {
       const res = await api.get('/categories');
       setCategories(res.data);
+      setStoreCategories(res.data);
     } catch (e) {
       console.error(e);
     }
@@ -196,8 +203,11 @@ export const InventoryPage: React.FC = () => {
     }
   };
 
-  const fetchProducts = async () => {
-    setLoading(true);
+  const fetchProducts = async (preserveScroll = false) => {
+    const savedScrollTop = preserveScroll && tableScrollRef.current ? tableScrollRef.current.scrollTop : null;
+    if (!preserveScroll || products.length === 0) {
+      setLoading(true);
+    }
     try {
       let url = `/inventory?page=${page}&page_size=${pageSize}`;
       if (search) url += `&search=${encodeURIComponent(search)}`;
@@ -209,6 +219,13 @@ export const InventoryPage: React.FC = () => {
       const res = await api.get(url);
       setProducts(res.data.items);
       setTotal(res.data.total);
+      if (savedScrollTop !== null) {
+        requestAnimationFrame(() => {
+          if (tableScrollRef.current) {
+            tableScrollRef.current.scrollTop = savedScrollTop;
+          }
+        });
+      }
     } catch (e) {
       console.error(e);
     } finally {
@@ -218,13 +235,10 @@ export const InventoryPage: React.FC = () => {
 
   const handleEdit = (p: Product) => {
     if (isFormOpen && isFormMinimized && !editingProduct) {
-      setExternalQuickEditProduct(p);
-      setIsFormMinimized(false);
+      useProductFormStore.setState({ externalQuickEditProduct: p, isMinimized: false });
       return;
     }
-    setEditingProduct(p);
-    setIsFormMinimized(false);
-    setIsFormOpen(true);
+    openEditForm(p, categories);
   };
 
   const handleAddNew = () => {
@@ -232,16 +246,32 @@ export const InventoryPage: React.FC = () => {
       setIsFormMinimized(false);
       return;
     }
-    setEditingProduct(null);
-    setIsFormMinimized(false);
-    setIsFormOpen(true);
+    openAddForm(categories);
   };
+
+  useEffect(() => {
+    const onShortcutNew = () => handleAddNew();
+    window.addEventListener('dollypos:shortcut-new', onShortcutNew);
+    return () => window.removeEventListener('dollypos:shortcut-new', onShortcutNew);
+  }, [isFormOpen, isFormMinimized, editingProduct, categories]);
+
+  const refreshAfterSaveRef = useRef<() => void>(() => {});
+  refreshAfterSaveRef.current = () => {
+    fetchProducts(true);
+    fetchAllColors();
+  };
+
+  useEffect(() => {
+    const onInventoryUpdated = () => refreshAfterSaveRef.current();
+    window.addEventListener('dollypos:inventory-updated', onInventoryUpdated);
+    return () => window.removeEventListener('dollypos:inventory-updated', onInventoryUpdated);
+  }, []);
 
   const handleDelete = async (id: number) => {
     if (!confirm('Are you sure you want to deactivate this product?')) return;
     try {
       await api.delete(`/inventory/${id}`);
-      fetchProducts();
+      fetchProducts(true);
       fetchAllColors();
     } catch (err: any) {
       alert(err.response?.data?.detail || 'Failed to delete product');
@@ -267,7 +297,7 @@ export const InventoryPage: React.FC = () => {
         }).catch(() => {});
       }
       setEditingSpeedDialId(null);
-      await fetchProducts();
+      await fetchProducts(true);
     } catch (err: any) {
       alert(err.response?.data?.detail || 'Failed to update speed dial');
     }
@@ -460,6 +490,7 @@ export const InventoryPage: React.FC = () => {
             value={search}
             onChange={(e) => { setSearch(e.target.value); setPage(1); }}
             placeholder="Search by Barcode, Shortcode (e.g. 1, M10), Name, SKU, Size, or Color..."
+            data-shortcut-search="true"
             className="w-full pl-9 pr-3 py-1.5 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl focus:border-pink-500 focus:outline-none font-mono"
           />
         </div>
@@ -520,7 +551,7 @@ export const InventoryPage: React.FC = () => {
 
       {/* Main Table */}
       <div className="flex-1 bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-xs overflow-hidden flex flex-col">
-        <div className="flex-1 overflow-y-auto">
+        <div ref={tableScrollRef} className="flex-1 overflow-y-auto">
           <table className="w-full text-left border-collapse text-xs">
             <thead className="bg-slate-50 dark:bg-slate-800/50 text-[11px] font-bold text-slate-400 uppercase sticky top-0 z-10 select-none">
               <tr>
@@ -597,7 +628,7 @@ export const InventoryPage: React.FC = () => {
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-              {loading ? (
+              {loading && sortedProducts.length === 0 ? (
                 <tr>
                   <td colSpan={10} className="text-center py-12 text-slate-400">Loading catalog...</td>
                 </tr>
@@ -860,28 +891,7 @@ export const InventoryPage: React.FC = () => {
         </div>
       </div>
 
-      {/* Product Form Modal (stays mounted while minimized for Peek Inventory) */}
-      {isFormOpen && (
-        <ProductFormModal
-          isOpen={isFormOpen}
-          product={editingProduct}
-          categories={categories}
-          isMinimized={isFormMinimized}
-          onMinimizeChange={setIsFormMinimized}
-          externalQuickEditProduct={externalQuickEditProduct}
-          onExternalQuickEditHandled={() => setExternalQuickEditProduct(null)}
-          onClose={() => {
-            setIsFormOpen(false);
-            setIsFormMinimized(false);
-            setEditingProduct(null);
-            setExternalQuickEditProduct(null);
-          }}
-          onSaveSuccess={() => {
-            fetchProducts();
-            fetchAllColors();
-          }}
-        />
-      )}
+      {/* ProductFormModal is mounted globally in ProtectedLayout so paused forms survive route changes */}
 
       {/* Barcode Label Preview Modal */}
       {labelProduct && (

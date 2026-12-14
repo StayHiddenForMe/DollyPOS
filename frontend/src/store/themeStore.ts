@@ -4,6 +4,8 @@ interface ThemeState {
   theme: 'light' | 'dark';
   toggleTheme: () => void;
   setTheme: (theme: 'light' | 'dark') => void;
+  isSidebarPinned: boolean;
+  toggleSidebarPin: () => void;
 }
 
 const getInitialTheme = (): 'light' | 'dark' => {
@@ -23,6 +25,13 @@ const getInitialTheme = (): 'light' | 'dark' => {
 
 export const useThemeStore = create<ThemeState>((set, get) => ({
   theme: getInitialTheme(),
+  isSidebarPinned: localStorage.getItem('dolly_sidebar_pinned') === 'true',
+
+  toggleSidebarPin: () => {
+    const next = !get().isSidebarPinned;
+    localStorage.setItem('dolly_sidebar_pinned', String(next));
+    set({ isSidebarPinned: next });
+  },
 
   toggleTheme: () => {
     const next = get().theme === 'dark' ? 'light' : 'dark';

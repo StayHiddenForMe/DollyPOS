@@ -55,6 +55,7 @@ export const BillingPage: React.FC = () => {
   const [isSpeedDialsOpen, setIsSpeedDialsOpen] = useState(false);
   const [isUnlistedModalOpen, setIsUnlistedModalOpen] = useState(false);
   const [unlistedInitialName, setUnlistedInitialName] = useState('');
+  const [unlistedInitialQty, setUnlistedInitialQty] = useState<number>(1);
   const [isPaymentModalOpen, setIsPaymentModalOpen] = useState(false);
   const [paymentModalInitialMode, setPaymentModalInitialMode] = useState<PaymentMode>('UPI');
   const [selectedTenderMode, setSelectedTenderMode] = useState<PaymentMode>('UPI');
@@ -108,6 +109,7 @@ export const BillingPage: React.FC = () => {
       } else if (e.key === 'F3') {
         e.preventDefault();
         setUnlistedInitialName('');
+        setUnlistedInitialQty(1);
         setIsUnlistedModalOpen(true);
       } else if (e.key === 'F5') {
         e.preventDefault();
@@ -115,13 +117,13 @@ export const BillingPage: React.FC = () => {
       } else if (e.key === 'F8') {
         e.preventDefault();
         if (items.length > 0) {
-          setPaymentModalInitialMode('CASH');
+          setPaymentModalInitialMode('UPI');
           setIsPaymentModalOpen(true);
         }
       } else if (e.key === 'F9') {
         e.preventDefault();
         if (items.length > 0) {
-          setPaymentModalInitialMode('UPI');
+          setPaymentModalInitialMode('CASH');
           setIsPaymentModalOpen(true);
         }
       } else if (e.key === 'F10') {
@@ -247,8 +249,9 @@ export const BillingPage: React.FC = () => {
       {/* Barcode & Search Bar */}
       <BarcodeScannerInput
         onOpenSpeedDials={() => setIsSpeedDialsOpen(true)}
-        onOpenUnlistedModal={(initialName?: string) => {
+        onOpenUnlistedModal={(initialName?: string, initialQty?: number) => {
           setUnlistedInitialName(initialName || '');
+          setUnlistedInitialQty(initialQty && initialQty >= 1 ? initialQty : 1);
           setIsUnlistedModalOpen(true);
         }}
       />
@@ -466,7 +469,7 @@ export const BillingPage: React.FC = () => {
                             : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
                         }`}
                       >
-                        UPI QR (F9)
+                        UPI QR (F8)
                       </button>
                       <button
                         type="button"
@@ -478,7 +481,7 @@ export const BillingPage: React.FC = () => {
                             : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
                         }`}
                       >
-                        Cash (F8)
+                        Cash (F9)
                       </button>
                       <button
                         type="button"
@@ -584,7 +587,7 @@ export const BillingPage: React.FC = () => {
                     className="w-full py-4 rounded-2xl bg-gradient-to-r from-pink-600 via-rose-600 to-pink-600 hover:from-pink-500 hover:to-rose-500 text-white font-extrabold text-base shadow-xl shadow-pink-600/30 flex items-center justify-center space-x-2 transition-all active:scale-98 disabled:opacity-40 focus:outline-none focus:ring-4 focus:ring-pink-400/70"
                   >
                     <QrCode className="w-5 h-5" />
-                    <span>PAY &amp; PRINT BILL ({selectedTenderMode === 'CASH' ? 'F8' : selectedTenderMode === 'UPI' ? 'F9' : 'F10'})</span>
+                    <span>PAY &amp; PRINT BILL ({selectedTenderMode === 'UPI' ? 'F8' : selectedTenderMode === 'CASH' ? 'F9' : 'F10'})</span>
                   </button>
 
                   <div className="grid grid-cols-2 gap-2">
@@ -626,9 +629,11 @@ export const BillingPage: React.FC = () => {
       <UnlistedItemModal
         isOpen={isUnlistedModalOpen}
         initialName={unlistedInitialName}
+        initialQuantity={unlistedInitialQty}
         onClose={() => {
           setIsUnlistedModalOpen(false);
           setUnlistedInitialName('');
+          setUnlistedInitialQty(1);
         }}
       />
 

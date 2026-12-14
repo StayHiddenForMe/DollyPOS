@@ -189,15 +189,36 @@ export const BarcodePage: React.FC = () => {
           <div className="flex-1 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800">
             {products.map(p => (
               <div key={p.id} className="py-2 flex items-center justify-between hover:bg-slate-50 dark:hover:bg-slate-800/40 p-2 rounded-xl transition-colors">
-                <div className="flex flex-col pr-2">
-                  <span className="font-black text-xs text-slate-900 dark:text-white line-clamp-1">
-                    {formatDisplayName(p.name)}
-                  </span>
-                  <div className="text-[10px] text-slate-500 font-mono flex items-center space-x-2 mt-0.5">
+                <div className="flex flex-col pr-2 min-w-0">
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <span className="font-black text-xs text-slate-900 dark:text-white truncate">
+                      {formatDisplayName(p.name)}
+                    </span>
+                    {p.fabric && (
+                      <span className="text-[10px] font-medium text-slate-400 dark:text-slate-500 shrink-0 truncate max-w-[110px]">
+                        {p.fabric}
+                      </span>
+                    )}
+                    {p.is_speed_dial && p.speed_dial_code && (
+                      <span className="px-1 py-0.2 rounded bg-amber-100 text-amber-800 dark:bg-amber-950/50 dark:text-amber-300 font-mono text-[9.5px] font-bold shrink-0">
+                        ⚡{p.speed_dial_code}
+                      </span>
+                    )}
+                  </div>
+                  <div className="text-[10px] text-slate-500 font-mono flex flex-wrap items-center gap-x-2 gap-y-0.5 mt-0.5">
                     <span className="font-bold text-slate-700 dark:text-slate-300">{p.barcode}</span>
                     {p.size && <span className="text-blue-600 font-black">Sz: {p.size}</span>}
                     {p.color && <span>{p.color}</span>}
                     <span className="font-black text-pink-600">MRP ₹{p.mrp || p.selling_price}</span>
+                    <span className={`px-1.5 py-0.2 rounded font-bold ${
+                      p.stock_quantity <= 0
+                        ? 'bg-rose-100 text-rose-700 dark:bg-rose-950/40 dark:text-rose-400'
+                        : p.stock_quantity <= (p.min_stock_alert ?? 3)
+                        ? 'bg-amber-100 text-amber-700 dark:bg-amber-950/40 dark:text-amber-400'
+                        : 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-400'
+                    }`}>
+                      Stock: {p.stock_quantity}
+                    </span>
                   </div>
                 </div>
 
@@ -311,12 +332,33 @@ export const BarcodePage: React.FC = () => {
 
                 {queue.map(q => (
                   <div key={q.product.id} className="p-3 bg-slate-50 dark:bg-slate-800 rounded-xl border border-slate-200 dark:border-slate-700 flex items-center justify-between text-xs">
-                    <div>
-                      <span className="font-bold text-slate-900 dark:text-white">{formatDisplayName(q.product.name)}</span>
-                      <div className="text-[10px] text-slate-500 font-mono flex items-center gap-2 mt-0.5">
+                    <div className="min-w-0 pr-2">
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        <span className="font-bold text-slate-900 dark:text-white truncate">{formatDisplayName(q.product.name)}</span>
+                        {q.product.fabric && (
+                          <span className="text-[10px] font-medium text-slate-400 dark:text-slate-500 shrink-0">
+                            {q.product.fabric}
+                          </span>
+                        )}
+                        {q.product.is_speed_dial && q.product.speed_dial_code && (
+                          <span className="px-1 py-0.2 rounded bg-amber-100 text-amber-800 dark:bg-amber-950/50 dark:text-amber-300 font-mono text-[9.5px] font-bold shrink-0">
+                            ⚡{q.product.speed_dial_code}
+                          </span>
+                        )}
+                      </div>
+                      <div className="text-[10px] text-slate-500 font-mono flex flex-wrap items-center gap-x-2 gap-y-0.5 mt-0.5">
                         <span className="font-bold">{q.product.barcode}</span>
                         {q.product.size && <span>Sz: {q.product.size}</span>}
                         <span className="text-pink-600 font-bold">MRP ₹{q.product.mrp || q.product.selling_price}</span>
+                        <span className={`px-1.5 py-0.2 rounded font-bold ${
+                          q.product.stock_quantity <= 0
+                            ? 'bg-rose-100 text-rose-700 dark:bg-rose-950/40 dark:text-rose-400'
+                            : q.product.stock_quantity <= (q.product.min_stock_alert ?? 3)
+                            ? 'bg-amber-100 text-amber-700 dark:bg-amber-950/40 dark:text-amber-400'
+                            : 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-400'
+                        }`}>
+                          Stock: {q.product.stock_quantity}
+                        </span>
                       </div>
                     </div>
 

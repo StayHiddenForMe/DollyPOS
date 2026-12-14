@@ -416,9 +416,27 @@ export const SettingsPage: React.FC = () => {
     return () => window.removeEventListener('message', handleAuthMessage);
   }, []);
 
-  // Close active modals on Escape key
+  // Close active modals on Escape key & quick-switch Settings tabs (Shift+C Categories, Shift+M Mobile)
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      const typing = Boolean(
+        target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT' || target.isContentEditable)
+      );
+      if (!typing && e.shiftKey && !e.ctrlKey && !e.altKey && !e.metaKey) {
+        const k = e.key.toLowerCase();
+        if (k === 'c') {
+          e.preventDefault();
+          setActiveTab('CATEGORIES');
+          return;
+        }
+        if (k === 'm') {
+          e.preventDefault();
+          setActiveTab('MOBILE');
+          return;
+        }
+      }
+
       if (e.key === 'Escape') {
         if (isAddStaffOpen) {
           e.preventDefault();

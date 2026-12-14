@@ -6,8 +6,18 @@ import { Scan, Plus, Sparkles } from 'lucide-react';
 import { formatINR, formatDisplayName } from '../../utils/formatters';
 
 interface BarcodeScannerInputProps {
-  onOpenUnlistedModal: (initialName?: string) => void;
+  onOpenUnlistedModal: (initialName?: string, initialQty?: number) => void;
   onOpenSpeedDials: () => void;
+}
+
+function parseMultiplierQuery(raw: string): { hasMultiplier: boolean; multiplier: number; term: string } {
+  const trimmedStart = raw.trimStart();
+  const match = trimmedStart.match(/^([1-9]\d{0,3})\*(.*)$/);
+  if (match) {
+    const qty = Math.min(9999, Math.max(1, parseInt(match[1], 10) || 1));
+    return { hasMultiplier: true, multiplier: qty, term: match[2].trim() };
+  }
+  return { hasMultiplier: false, multiplier: 1, term: trimmedStart.trim() };
 }
 
 export const BarcodeScannerInput: React.FC<BarcodeScannerInputProps> = ({
@@ -45,10 +55,12 @@ export const BarcodeScannerInput: React.FC<BarcodeScannerInputProps> = ({
     }
   }, [selectedIndex, searchResults]);
 
+  const parsedQuery = parseMultiplierQuery(query);
+
   // Debounced search with Exact-Match Priority Sorting (ultra-fast 60ms debounce)
   useEffect(() => {
-    const trimmed = query.trim();
-    if (!trimmed) {
+    const { term } = parseMultiplierQuery(query);
+    if (!term) {
       setSearchResults([]);
       setSelectedIndex(0);
       itemRefs.current = [];
@@ -58,17 +70,17 @@ export const BarcodeScannerInput: React.FC<BarcodeScannerInputProps> = ({
     const timer = setTimeout(async () => {
       setIsSearching(true);
       try {
-        const res = await api.get(`/inventory/search?q=${encodeURIComponent(trimmed)}&limit=15`);
+        const res = await api.get(`/inventory/search?q=${encodeURIComponent(term)}&limit=15`);
         const items: Product[] = res.data;
 
         // Custom Strict Sort: Exact Speed Dial, Bracketed Code, or Exact Barcode strictly placed at index 0
         items.sort((a, b) => {
-          const aExactSpeed = (a.speed_dial_code || '').toUpperCase() === trimmed.toUpperCase();
-          const bExactSpeed = (b.speed_dial_code || '').toUpperCase() === trimmed.toUpperCase();
-          const aExactBracket = (a.name || '').toUpperCase().includes(`{${trimmed.toUpperCase()}}`);
-          const bExactBracket = (b.name || '').toUpperCase().includes(`{${trimmed.toUpperCase()}}`);
-          const aExactBarcode = a.barcode === trimmed;
-          const bExactBarcode = b.barcode === trimmed;
+          const aExactSpeed = (a.speed_dial_code || '').toUpperCase() === term.toUpperCase();
+          const bExactSpeed = (b.speed_dial_code || '').toUpperCase() === term.toUpperCase();
+          const aExactBracket = (a.name || '').toUpperCase().includes(`{${term.toUpperCase()}}`);
+          const bExactBracket = (b.name || '').toUpperCase().includes(`{${term.toUpperCase()}}`);
+          const aExactBarcode = a.barcode === term;
+          const bExactBarcode = b.barcode === term;
 
           if (aExactSpeed || aExactBracket || aExactBarcode) return -1;
           if (bExactSpeed || bExactBracket || bExactBarcode) return 1;
@@ -91,13 +103,13 @@ export const BarcodeScannerInput: React.FC<BarcodeScannerInputProps> = ({
   const handleKeyDown = async (e: React.KeyboardEvent) => {
     if (e.key === 'Enter') {
       e.preventDefault();
-      const trimmed = query.trim();
-      if (!trimmed) return;
+      const { multiplier, term } = parseMultiplierQuery(query);
+      if (!term) return;
 
       // 1. If dropdown search results exist, STRICTLY pick the currently highlighted item (searchResults[selectedIndex])
       if (searchResults.length > 0 && selectedIndex >= 0 && selectedIndex < searchResults.length) {
         const selected = searchResults[selectedIndex];
-        addItem(selected);
+        addItem(selected, multiplier);
         setQuery('');
         setSearchResults([]);
         return;
@@ -105,9 +117,9 @@ export const BarcodeScannerInput: React.FC<BarcodeScannerInputProps> = ({
 
       // 2. Direct exact lookup via backend endpoint (fast scan before debounce returns)
       try {
-        const res = await api.get(`/inventory/barcode/${encodeURIComponent(trimmed)}`);
+        const res = await api.get(`/inventory/barcode/${encodeURIComponent(term)}`);
         if (res.data) {
-          addItem(res.data);
+          addItem(res.data, multiplier);
           setQuery('');
           setSearchResults([]);
           return;
@@ -119,7 +131,7 @@ export const BarcodeScannerInput: React.FC<BarcodeScannerInputProps> = ({
       // 3. Not found - open unlisted prompt
       setQuery('');
       setSearchResults([]);
-      onOpenUnlistedModal(trimmed);
+      onOpenUnlistedModal(term, multiplier);
     } else if (e.key === 'ArrowDown') {
       e.preventDefault();
       if (searchResults.length > 0) {
@@ -137,7 +149,8 @@ export const BarcodeScannerInput: React.FC<BarcodeScannerInputProps> = ({
   };
 
   const handleSelectProduct = (prod: Product) => {
-    addItem(prod);
+    const { multiplier } = parseMultiplierQuery(query);
+    addItem(prod, multiplier);
     setQuery('');
     setSearchResults([]);
     inputRef.current?.focus();
@@ -154,17 +167,23 @@ export const BarcodeScannerInput: React.FC<BarcodeScannerInputProps> = ({
 
           <input
             ref={inputRef}
+            data-shortcut-search="true"
             type="text"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             onKeyDown={handleKeyDown}
-            placeholder="Scan barcode or type shortcode (e.g. 1, M10) / SKU / Name (F1)..."
+            placeholder="Scan barcode, or type 6* / 12*qty + item / shortcode (e.g. 6*L1) (F1)..."
             className="w-full pl-11 pr-24 py-3 bg-white dark:bg-slate-800 border-2 border-pink-400 focus:border-pink-600 dark:border-pink-500 rounded-xl text-base font-medium shadow-sm focus:outline-none focus:ring-4 focus:ring-pink-500/20 text-slate-900 dark:text-white placeholder-slate-400 transition-all font-mono"
             autoComplete="off"
             spellCheck="false"
           />
 
-          <div className="absolute inset-y-0 right-0 pr-3 flex items-center space-x-1.5">
+          <div className="absolute inset-y-0 right-0 pr-3 flex items-center space-x-1.5 pointer-events-none">
+            {parsedQuery.hasMultiplier && (
+              <span className="text-[11px] font-black font-mono px-2 py-0.5 rounded-md bg-pink-600 text-white shadow-xs animate-in fade-in duration-100">
+                ×{parsedQuery.multiplier} QTY
+              </span>
+            )}
             <span className="text-[11px] font-bold px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-700 text-slate-500">
               SCANNER READY
             </span>
@@ -187,12 +206,12 @@ export const BarcodeScannerInput: React.FC<BarcodeScannerInputProps> = ({
           type="button"
           tabIndex={-1}
           onClick={() => {
-            const typed = query.trim();
-            if (typed) {
+            const { multiplier, term } = parseMultiplierQuery(query);
+            if (query.trim()) {
               setQuery('');
               setSearchResults([]);
             }
-            onOpenUnlistedModal(typed || undefined);
+            onOpenUnlistedModal(term || undefined, multiplier);
           }}
           className="px-3.5 py-3 rounded-xl bg-slate-800 hover:bg-slate-700 text-white font-semibold text-xs flex items-center space-x-1.5 shadow-sm transition-all whitespace-nowrap active:scale-95"
           title="Add Custom Item (F3)"
@@ -206,7 +225,7 @@ export const BarcodeScannerInput: React.FC<BarcodeScannerInputProps> = ({
       {searchResults.length > 0 && (
         <div className="absolute left-0 right-0 top-full mt-1 bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-700 shadow-2xl z-50 max-h-80 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800">
           {searchResults.map((prod, idx) => {
-            const isExactSpeedDial = prod.speed_dial_code && prod.speed_dial_code.toUpperCase() === query.trim().toUpperCase();
+            const isExactSpeedDial = prod.speed_dial_code && parsedQuery.term && prod.speed_dial_code.toUpperCase() === parsedQuery.term.toUpperCase();
             return (
               <div
                 key={prod.id}

@@ -1,6 +1,7 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { NavLink } from 'react-router-dom';
 import { useAuthStore } from '../../store/authStore';
+import { useThemeStore } from '../../store/themeStore';
 import { 
   LayoutDashboard,
   ShoppingCart, 
@@ -23,25 +24,22 @@ import {
 
 export const Sidebar: React.FC = () => {
   const { isOwner, isCashier } = useAuthStore();
-  
-  // Default to false (auto-collapse hover mode) as requested by user
-  const [isPinned, setIsPinned] = useState<boolean>(() => {
-    const saved = localStorage.getItem('dolly_sidebar_pinned');
-    return saved === 'true';
-  });
-  
+  const { isSidebarPinned: isPinned, toggleSidebarPin } = useThemeStore();
   const [isHovered, setIsHovered] = useState(false);
+
+  // When unpinned via Alt+T or click, immediately collapse visually even if cursor rested nearby
+  useEffect(() => {
+    if (!isPinned) {
+      setIsHovered(false);
+    }
+  }, [isPinned]);
 
   // Expanded if pinned OR if hovered
   const isExpanded = isPinned || isHovered;
 
   const togglePin = (e: React.MouseEvent) => {
     e.stopPropagation();
-    setIsPinned(prev => {
-      const next = !prev;
-      localStorage.setItem('dolly_sidebar_pinned', String(next));
-      return next;
-    });
+    toggleSidebarPin();
   };
 
   // Navigation Items in exact hierarchy
@@ -89,7 +87,7 @@ export const Sidebar: React.FC = () => {
               <button
                 onClick={togglePin}
                 className="p-1 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 transition-colors"
-                title={isPinned ? "Unpin sidebar (Auto-collapse on mouse leave)" : "Pin sidebar permanently open"}
+                title={isPinned ? "Unpin sidebar (Alt + T)" : "Pin sidebar permanently open (Alt + T)"}
               >
                 {isPinned ? <PinOff className="w-3.5 h-3.5 text-pink-400" /> : <Pin className="w-3.5 h-3.5" />}
               </button>
@@ -98,7 +96,7 @@ export const Sidebar: React.FC = () => {
             <button
               onClick={togglePin}
               className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 transition-colors"
-              title="Click to Pin Sidebar Open (Hover to expand)"
+              title="Click or press Alt + T to Pin Sidebar Open"
             >
               <Pin className="w-3.5 h-3.5 opacity-60 hover:opacity-100" />
             </button>
@@ -161,25 +159,36 @@ export const Sidebar: React.FC = () => {
           })}
         </div>
 
-        {/* Footer shortcuts */}
+        {/* Footer shortcuts (Click or Shift + ? for full cheat sheet) */}
         {isExpanded ? (
-          <div className="p-3 m-2.5 rounded-xl bg-slate-800/60 border border-slate-700/50 text-[11px] text-slate-400">
-            <p className="font-semibold text-slate-300 mb-1 flex items-center gap-1">
-              ⌨️ Quick Shortcuts
+          <button
+            type="button"
+            onClick={() => window.dispatchEvent(new CustomEvent('dollypos:open-shortcuts-help'))}
+            className="p-3 m-2.5 rounded-xl bg-slate-800/60 hover:bg-slate-800 border border-slate-700/50 hover:border-pink-500/40 text-[11px] text-slate-400 text-left transition-colors cursor-pointer"
+            title="Click or press Shift + ? to view all global & billing shortcuts"
+          >
+            <p className="font-semibold text-slate-300 mb-1 flex items-center justify-between gap-1">
+              <span>⌨️ Quick Shortcuts</span>
+              <kbd className="px-1.5 py-0.2 bg-pink-600/80 text-white rounded text-[9px] font-mono">Shift+?</kbd>
             </p>
             <div className="grid grid-cols-2 gap-1 text-[10px]">
               <div><kbd className="px-1 bg-slate-700 rounded text-slate-200">F1</kbd> Search</div>
               <div><kbd className="px-1 bg-slate-700 rounded text-slate-200">F2</kbd> Speed Dials</div>
-              <div><kbd className="px-1 bg-slate-700 rounded text-slate-200">F3</kbd> Custom Item</div>
-              <div><kbd className="px-1 bg-slate-700 rounded text-slate-200">F8</kbd> Cash Pay</div>
-              <div><kbd className="px-1 bg-slate-700 rounded text-slate-200">F9</kbd> UPI QR</div>
-              <div><kbd className="px-1 bg-slate-700 rounded text-slate-200">F5</kbd> Hold Bill</div>
+              <div><kbd className="px-1 bg-slate-700 rounded text-slate-200">F8</kbd> UPI QR</div>
+              <div><kbd className="px-1 bg-slate-700 rounded text-slate-200">F9</kbd> Cash Pay</div>
+              <div><kbd className="px-1 bg-slate-700 rounded text-slate-200">Alt+N</kbd> Quick New</div>
+              <div><kbd className="px-1 bg-slate-700 rounded text-slate-200">/</kbd> Find Box</div>
             </div>
-          </div>
+          </button>
         ) : (
-          <div className="p-2.5 mb-1 flex justify-center text-slate-500" title="Shortcuts: F1-Search, F2-Speed Dials, F8-Cash, F9-UPI, F5-Hold">
+          <button
+            type="button"
+            onClick={() => window.dispatchEvent(new CustomEvent('dollypos:open-shortcuts-help'))}
+            className="p-2.5 mb-1 flex justify-center text-slate-400 hover:text-pink-400 transition-colors cursor-pointer"
+            title="Shortcuts Cheat Sheet (Shift + ?) • F8-UPI, F9-Cash, Alt+B/I/L/R/P/D/K/E/M"
+          >
             <span className="text-xs">⌨️</span>
-          </div>
+          </button>
         )}
       </aside>
     </div>
