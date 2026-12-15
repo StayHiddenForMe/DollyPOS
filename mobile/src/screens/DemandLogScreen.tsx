@@ -5,13 +5,13 @@ import {
   StyleSheet,
   FlatList,
   TouchableOpacity,
-  Modal,
   TextInput,
   ActivityIndicator,
   Alert,
   Linking,
   ScrollView,
 } from 'react-native';
+import { useFocusEffect } from '@react-navigation/native';
 import {
   ClipboardList,
   Plus,
@@ -26,16 +26,49 @@ import {
   X,
   AlertTriangle,
   RotateCw,
+  Smartphone,
+  Laptop,
 } from 'lucide-react-native';
 import { Header } from '../components/Header';
+import { ResponsiveModalShell } from '../components/ResponsiveModalShell';
 import { useTheme } from '../context/ThemeContext';
 import { useConnection } from '../context/ConnectionContext';
 import { api } from '../services/api';
 import { DemandItem } from '../types';
 
+const formatDemandDate = (raw?: string): string => {
+  if (!raw) return '';
+  const trimmed = raw.trim();
+  const m = trimmed.match(/^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})/);
+  if (m && !trimmed.endsWith('Z') && !/[+-]\d{2}:?\d{2}$/.test(trimmed)) {
+    const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+    const mon = months[Math.max(0, Math.min(11, parseInt(m[2], 10) - 1))];
+    const h24 = parseInt(m[4], 10);
+    const ampm = h24 >= 12 ? 'PM' : 'AM';
+    const h12 = h24 % 12 || 12;
+    return `${m[3]} ${mon}, ${h12}:${m[5]} ${ampm}`;
+  }
+  const parsed = new Date(trimmed);
+  if (!Number.isNaN(parsed.getTime())) {
+    return parsed.toLocaleString('en-IN', {
+      day: '2-digit',
+      month: 'short',
+      hour: 'numeric',
+      minute: '2-digit',
+      hour12: true,
+    });
+  }
+  return trimmed;
+};
+
+const cleanDemandNote = (note?: string): string => {
+  if (!note) return '';
+  return note.replace(/logged remotely from dolly pos mobile app\.?/gi, '').trim();
+};
+
 export const DemandLogScreen: React.FC = () => {
   const { colors, isDark } = useTheme();
-  const { isOnline, activeStore } = useConnection();
+  const { isOnline, activeStore, transportMode } = useConnection();
 
   const [demands, setDemands] = useState<DemandItem[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
@@ -66,7 +99,7 @@ export const DemandLogScreen: React.FC = () => {
   };
 
   const fetchDemands = useCallback(async () => {
-    if (!isOnline) {
+    if (!isOnline && !activeStore) {
       setLoading(false);
       setIsRefreshing(false);
       return;
@@ -86,13 +119,20 @@ export const DemandLogScreen: React.FC = () => {
     fetchDemands();
   }, [fetchDemands]);
 
-  // Auto-sync after 180s (3 min) if Demand Register is open continuously
+  useFocusEffect(
+    useCallback(() => {
+      fetchDemands();
+    }, [fetchDemands])
+  );
+
+  // Fast 20s live refresh on Shop Wi-Fi LAN; 180s on Cloud Hub
   useEffect(() => {
+    const intervalMs = transportMode === 'WIFI_LAN' ? 20000 : 180000;
     const timer = setInterval(() => {
       fetchDemands();
-    }, 180000);
+    }, intervalMs);
     return () => clearInterval(timer);
-  }, [fetchDemands]);
+  }, [fetchDemands, transportMode]);
 
   const handleRefresh = () => {
     setIsRefreshing(true);
@@ -138,32 +178,30 @@ export const DemandLogScreen: React.FC = () => {
     }
   };
 
-  const handleUpdateStatus = async (id: number, nextStatus: string) => {
-    try {
-      await api.updateDemandStatus(id, nextStatus);
-      showToast(`Status updated to ${nextStatus.replace(/_/g, ' ')}`);
-      fetchDemands();
-    } catch (err: any) {
-      Alert.alert('Error', err.response?.data?.detail || 'Failed to update status');
-    }
-  };
+  // Status changes (Pending -> Ordered -> Received) are managed exclusively on Laptop POS.
 
-  const handleDelete = (id: number, desc: string) => {
+  const handleDelete = (item: DemandItem) => {
     Alert.alert(
       'Remove Demand',
-      `Delete '${desc}' from Demand Register?`,
+      `Delete '${item.item_description}' from Demand Register?`,
       [
         { text: 'Cancel', style: 'cancel' },
         {
           text: 'Delete',
           style: 'destructive',
           onPress: async () => {
+            const prevList = demands;
+            setDemands((curr) => curr.filter((d) => d.id !== item.id));
             try {
-              await api.deleteDemand(id);
+              await api.deleteDemand(item.id, {
+                item_description: item.item_description,
+                customer_phone: item.customer_phone,
+              });
               showToast('Demand log removed');
               fetchDemands();
-            } catch (e: any) {
-              Alert.alert('Error', 'Failed to delete');
+            } catch (err: any) {
+              setDemands(prevList);
+              Alert.alert('Delete Failed', err?.response?.data?.detail || err?.message || 'Failed to delete');
             }
           },
         },
@@ -206,7 +244,7 @@ export const DemandLogScreen: React.FC = () => {
       return (
         <View style={[styles.statusPill, { backgroundColor: isDark ? 'rgba(16, 185, 129, 0.2)' : '#ecfdf5', borderColor: '#10b981' }]}>
           <CheckCircle2 size={11} color="#10b981" />
-          <Text style={[styles.statusPillText, { color: '#10b981' }]}>Stock Arrived</Text>
+          <Text style={[styles.statusPillText, { color: '#10b981' }]}>Received / Fulfilled</Text>
         </View>
       );
     }
@@ -270,6 +308,7 @@ export const DemandLogScreen: React.FC = () => {
               style={[styles.searchInput, { color: colors.textPrimary }]}
               placeholder="Search requested items or customer..."
               placeholderTextColor={colors.textMuted}
+              underlineColorAndroid="transparent"
               value={searchQuery}
               onChangeText={setSearchQuery}
             />
@@ -293,10 +332,10 @@ export const DemandLogScreen: React.FC = () => {
         {/* Status Filter Tabs */}
         <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.filterScroll}>
           {[
-            { key: 'ALL', label: 'All Requests' },
-            { key: 'PENDING_PROCUREMENT', label: '⏳ Pending Buy' },
-            { key: 'ORDERED_WITH_VENDOR', label: '📦 Ordered' },
-            { key: 'FULFILLED', label: '✓ Stock Arrived' },
+            { key: 'ALL', label: 'All' },
+            { key: 'PENDING_PROCUREMENT', label: 'Pending' },
+            { key: 'ORDERED_WITH_VENDOR', label: 'Ordered' },
+            { key: 'FULFILLED', label: 'Received' },
           ].map((tab) => (
             <TouchableOpacity
               key={tab.key}
@@ -349,6 +388,11 @@ export const DemandLogScreen: React.FC = () => {
         <FlatList
           data={filteredDemands}
           keyExtractor={(item, index) => `${item.id ?? 'd'}-${item.customer_phone || item.item_description || index}-${index}`}
+          keyboardShouldPersistTaps="handled"
+          initialNumToRender={12}
+          maxToRenderPerBatch={10}
+          windowSize={5}
+          removeClippedSubviews
           contentContainerStyle={styles.listContent}
           refreshing={isRefreshing}
           onRefresh={handleRefresh}
@@ -357,7 +401,20 @@ export const DemandLogScreen: React.FC = () => {
               {/* Card Header */}
               <View style={styles.cardHeader}>
                 <View style={styles.itemTitleBox}>
-                  <Text style={[styles.itemTitle, { color: colors.textPrimary }]}>{item.item_description}</Text>
+                  <View style={styles.itemTitleRow}>
+                    {(item.source === 'MOBILE' || (item.notes || '').toLowerCase().includes('logged remotely')) ? (
+                      <View style={[styles.originBadge, { backgroundColor: colors.brand[50] }]}>
+                        <Smartphone size={13} color={colors.brand[600]} />
+                      </View>
+                    ) : (
+                      <View style={[styles.originBadge, { backgroundColor: colors.surfaceSubtle }]}>
+                        <Laptop size={13} color={colors.textMuted} />
+                      </View>
+                    )}
+                    <Text style={[styles.itemTitle, { color: colors.textPrimary, flex: 1 }]} numberOfLines={2}>
+                      {item.item_description}
+                    </Text>
+                  </View>
                   <View style={styles.chipsRow}>
                     {item.category_name ? (
                       <View style={[styles.chip, { backgroundColor: colors.surfaceSubtle }]}>
@@ -419,43 +476,28 @@ export const DemandLogScreen: React.FC = () => {
               )}
 
               {/* Notes */}
-              {item.notes ? (
+              {cleanDemandNote(item.notes) ? (
                 <View style={[styles.notesBox, { backgroundColor: colors.surfaceSubtle }]}>
-                  <Text style={[styles.notesText, { color: colors.textSecondary }]}>"{item.notes}"</Text>
+                  <Text style={[styles.notesText, { color: colors.textSecondary }]}>"{cleanDemandNote(item.notes)}"</Text>
                 </View>
               ) : null}
 
               {/* Card Footer: Status & Actions */}
-              <View style={[styles.cardFooter, { borderTopColor: colors.cardBorder }]}>
-                <View style={styles.footerLeft}>
-                  {renderStatusBadge(item.status)}
-                  <Text style={[styles.createdDate, { color: colors.textMuted }]}>{item.created_at}</Text>
-                </View>
-
-                <View style={styles.actionBtns}>
-                  {item.status === 'PENDING_PROCUREMENT' && (
-                    <TouchableOpacity
-                      style={[styles.miniBtn, { backgroundColor: isDark ? 'rgba(139, 92, 246, 0.2)' : '#f5f3ff', borderColor: '#8b5cf6' }]}
-                      onPress={() => handleUpdateStatus(item.id, 'ORDERED_WITH_VENDOR')}
-                    >
-                      <Text style={[styles.miniBtnText, { color: '#8b5cf6' }]}>Mark Ordered</Text>
-                    </TouchableOpacity>
-                  )}
-                  {item.status === 'ORDERED_WITH_VENDOR' && (
-                    <TouchableOpacity
-                      style={[styles.miniBtn, { backgroundColor: isDark ? 'rgba(16, 185, 129, 0.2)' : '#ecfdf5', borderColor: '#10b981' }]}
-                      onPress={() => handleUpdateStatus(item.id, 'FULFILLED')}
-                    >
-                      <Text style={[styles.miniBtnText, { color: '#10b981' }]}>Mark Arrived</Text>
-                    </TouchableOpacity>
-                  )}
+              <View style={[styles.cardFooterBlock, { borderTopColor: colors.cardBorder }]}>
+                <View style={styles.footerTopRow}>
+                  <View style={styles.footerLeft}>
+                    {renderStatusBadge(item.status)}
+                    <Text style={[styles.createdDate, { color: colors.textMuted }]}>{formatDemandDate(item.created_at)}</Text>
+                  </View>
                   <TouchableOpacity
                     style={styles.delBtn}
-                    onPress={() => handleDelete(item.id, item.item_description)}
+                    onPress={() => handleDelete(item)}
                   >
-                    <Trash2 size={14} color={colors.textMuted} />
+                    <Trash2 size={15} color={colors.danger} />
                   </TouchableOpacity>
                 </View>
+
+                {/* Status is controlled from Laptop POS (read-only badge shown above) */}
               </View>
             </View>
           )}
@@ -463,14 +505,10 @@ export const DemandLogScreen: React.FC = () => {
       )}
 
       {/* MODAL: Log Customer Request */}
-      <Modal
+      <ResponsiveModalShell
         visible={modalVisible}
-        animationType="slide"
-        transparent={true}
-        onRequestClose={() => setModalVisible(false)}
+        onClose={() => setModalVisible(false)}
       >
-        <View style={styles.modalOverlay}>
-          <View style={[styles.modalCard, { backgroundColor: colors.card, borderColor: colors.cardBorder }]}>
             {/* Modal Header */}
             <View style={[styles.modalHeader, { borderBottomColor: colors.cardBorder }]}>
               <View style={styles.modalHeaderTitle}>
@@ -482,7 +520,7 @@ export const DemandLogScreen: React.FC = () => {
               </TouchableOpacity>
             </View>
 
-            <ScrollView contentContainerStyle={styles.modalScroll}>
+            <ScrollView contentContainerStyle={styles.modalScroll} keyboardShouldPersistTaps="handled">
               {/* Item Description */}
               <View style={styles.inputGroup}>
                 <Text style={[styles.inputLabel, { color: colors.textPrimary }]}>
@@ -492,9 +530,9 @@ export const DemandLogScreen: React.FC = () => {
                   style={[styles.input, { backgroundColor: colors.surfaceSubtle, borderColor: colors.cardBorder, color: colors.textPrimary }]}
                   placeholder="e.g. Size 28 Tuxedo Suit, Frozen Raincoat"
                   placeholderTextColor={colors.textMuted}
+                  underlineColorAndroid="transparent"
                   value={itemDesc}
                   onChangeText={setItemDesc}
-                  autoFocus
                 />
               </View>
 
@@ -506,6 +544,7 @@ export const DemandLogScreen: React.FC = () => {
                     style={[styles.input, { backgroundColor: colors.surfaceSubtle, borderColor: colors.cardBorder, color: colors.textPrimary }]}
                     placeholder="Boys Wear"
                     placeholderTextColor={colors.textMuted}
+                    underlineColorAndroid="transparent"
                     value={categoryName}
                     onChangeText={setCategoryName}
                   />
@@ -517,6 +556,7 @@ export const DemandLogScreen: React.FC = () => {
                     style={[styles.input, { backgroundColor: colors.surfaceSubtle, borderColor: colors.cardBorder, color: colors.textPrimary }]}
                     placeholder="Size 28 / 4-5Y"
                     placeholderTextColor={colors.textMuted}
+                    underlineColorAndroid="transparent"
                     value={preferredSize}
                     onChangeText={setPreferredSize}
                   />
@@ -531,6 +571,7 @@ export const DemandLogScreen: React.FC = () => {
                     style={[styles.input, { backgroundColor: colors.surfaceSubtle, borderColor: colors.cardBorder, color: colors.textPrimary }]}
                     placeholder="Black / Navy"
                     placeholderTextColor={colors.textMuted}
+                    underlineColorAndroid="transparent"
                     value={preferredColor}
                     onChangeText={setPreferredColor}
                   />
@@ -572,6 +613,7 @@ export const DemandLogScreen: React.FC = () => {
                     style={[styles.input, { backgroundColor: colors.surfaceSubtle, borderColor: colors.cardBorder, color: colors.textPrimary }]}
                     placeholder="e.g. Rahul Sharma"
                     placeholderTextColor={colors.textMuted}
+                    underlineColorAndroid="transparent"
                     value={customerName}
                     onChangeText={setCustomerName}
                   />
@@ -583,6 +625,7 @@ export const DemandLogScreen: React.FC = () => {
                     style={[styles.input, { backgroundColor: colors.surfaceSubtle, borderColor: colors.cardBorder, color: colors.textPrimary }]}
                     placeholder="e.g. 9876543210"
                     placeholderTextColor={colors.textMuted}
+                    underlineColorAndroid="transparent"
                     keyboardType="phone-pad"
                     value={customerPhone}
                     onChangeText={setCustomerPhone}
@@ -597,6 +640,7 @@ export const DemandLogScreen: React.FC = () => {
                   style={[styles.input, { backgroundColor: colors.surfaceSubtle, borderColor: colors.cardBorder, color: colors.textPrimary }]}
                   placeholder="e.g. Customer needed for wedding on Friday"
                   placeholderTextColor={colors.textMuted}
+                  underlineColorAndroid="transparent"
                   value={notes}
                   onChangeText={setNotes}
                 />
@@ -624,9 +668,7 @@ export const DemandLogScreen: React.FC = () => {
                 </TouchableOpacity>
               </View>
             </ScrollView>
-          </View>
-        </View>
-      </Modal>
+      </ResponsiveModalShell>
     </View>
   );
 };
@@ -772,6 +814,18 @@ const styles = StyleSheet.create({
     flex: 1,
     gap: 6,
   },
+  itemTitleRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 7,
+  },
+  originBadge: {
+    width: 24,
+    height: 24,
+    borderRadius: 7,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
   itemTitle: {
     fontSize: 14,
     fontWeight: '800',
@@ -897,6 +951,32 @@ const styles = StyleSheet.create({
   miniBtnText: {
     fontSize: 10,
     fontWeight: '700',
+  },
+  cardFooterBlock: {
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    borderTopWidth: 1,
+    gap: 8,
+  },
+  footerTopRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+  },
+  workflowRow: {
+    flexDirection: 'row',
+    gap: 6,
+  },
+  workflowBtn: {
+    flex: 1,
+    paddingVertical: 6,
+    borderRadius: 8,
+    borderWidth: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  workflowBtnText: {
+    fontSize: 11,
   },
   delBtn: {
     padding: 6,

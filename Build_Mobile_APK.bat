@@ -12,16 +12,18 @@ echo a standalone Android .apk file that installs directly on any phone.
 echo.
 echo [1] Build Standalone Android APK (EAS Cloud Build - Free, Instant Link)
 echo [2] Prebuild Native Android Project Folder (For Local Android Studio)
-echo [3] Launch Live Companion in Expo Go (Scan QR Code from Phone)
-echo [4] Exit
+echo [3] Launch Live Companion in Expo Go (Fast Shop Wi-Fi LAN - Recommended)
+echo [4] Launch Live Companion via Tunnel (External Network)
+echo [5] Exit
 echo.
 echo =====================================================================
-set /p choice="Select an option [1, 2, 3, or 4]: "
+set /p choice="Select an option [1, 2, 3, 4, or 5]: "
 
 if "%choice%"=="1" goto BUILD_EAS_APK
 if "%choice%"=="2" goto PREBUILD_LOCAL
 if "%choice%"=="3" goto RUN_EXPO_GO
-if "%choice%"=="4" goto QUIT
+if "%choice%"=="4" goto RUN_EXPO_TUNNEL
+if "%choice%"=="5" goto QUIT
 goto QUIT
 
 :BUILD_EAS_APK
@@ -64,7 +66,24 @@ goto END
 :RUN_EXPO_GO
 cls
 echo =====================================================================
-echo          STARTING EXPO LIVE TESTING COMPANION
+echo       STARTING EXPO LIVE COMPANION (FAST SHOP WI-FI LAN)
+echo =====================================================================
+echo.
+for /f "tokens=2 delims=:" %%a in ('ipconfig ^| findstr /c:"IPv4 Address" ^| findstr "192.168"') do (
+    set WIFI_IP=%%a
+)
+if defined WIFI_IP set WIFI_IP=%WIFI_IP: =%
+if defined WIFI_IP set REACT_NATIVE_PACKAGER_HOSTNAME=%WIFI_IP%
+if defined WIFI_IP echo Using Shop Wi-Fi IP: %WIFI_IP% (Port 8081)
+if defined WIFI_IP echo.
+cd /d "%~dp0mobile"
+call npx expo start --lan -c
+goto END
+
+:RUN_EXPO_TUNNEL
+cls
+echo =====================================================================
+echo          STARTING EXPO LIVE COMPANION (TUNNEL MODE)
 echo =====================================================================
 echo.
 cd /d "%~dp0mobile"

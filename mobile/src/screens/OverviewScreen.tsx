@@ -48,7 +48,7 @@ const formatDateYMD = (d: Date): string => {
 export const OverviewScreen: React.FC<OverviewScreenProps> = ({ navigation }) => {
   const insets = useSafeAreaInsets();
   const { colors, isDark } = useTheme();
-  const { setLiveShopName, checkConnection, activeStore } = useConnection();
+  const { setLiveShopName, checkConnection, activeStore, transportMode } = useConnection();
 
   const [data, setData] = useState<DashboardOverview | null>(null);
   const [loading, setLoading] = useState(true);
@@ -148,13 +148,14 @@ export const OverviewScreen: React.FC<OverviewScreenProps> = ({ navigation }) =>
     fetchOverview(period, startDate, endDate);
   }, [period, startDate, endDate, fetchOverview, activeStore?.id]);
 
-  // Auto-sync after 180s (3 min) if mobile application is kept open continuously
+  // Fast 20s live refresh on Shop Wi-Fi LAN (0 cloud cost); 180s when on Cloud Hub
   useEffect(() => {
+    const intervalMs = transportMode === 'WIFI_LAN' ? 20000 : 180000;
     const timer = setInterval(() => {
       fetchOverview(period, startDate, endDate);
-    }, 180000);
+    }, intervalMs);
     return () => clearInterval(timer);
-  }, [fetchOverview, period, startDate, endDate]);
+  }, [fetchOverview, period, startDate, endDate, transportMode]);
 
   const onRefresh = useCallback(() => {
     setRefreshing(true);

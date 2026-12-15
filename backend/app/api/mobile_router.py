@@ -4,15 +4,16 @@ import time
 import random
 from datetime import datetime, date, timedelta
 from typing import Optional, List, Dict, Any
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status, Request
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, joinedload
 from sqlalchemy import func, text, desc, or_
 
 from app.core.database import get_db
 from app.config import settings
 from app.api.auth_router import get_current_user
+from app.core.security import decode_access_token
 from app.models.user import User, UserRole
 from app.models.invoice import Invoice, InvoiceItem, Payment, PaymentMode
 from app.models.product import Product
@@ -21,12 +22,36 @@ from app.models.expense import Expense, ExpenseCategory
 from app.models.category import Category, Subcategory
 from app.models.settings import StoreSettings
 from app.models.return_order import ReturnOrder, ReturnItem
-from app.models.lost_demand import LostDemand
+from app.models.lost_demand import LostDemand, LostDemandStatus, LostDemandUrgency
+from app.models.product_price_history import ProductPriceHistory
+from app.models.mobile_print_queue import MobilePrintQueueItem
 from app.services.backup_service import backup_service
+from app.services.inventory_ledger_service import inventory_ledger_service
+from app.services.cloud_sync_service import trigger_instant_cloud_sync
 from app.core.audit import log_action
-from app.api.inventory_router import generate_next_daily_barcode
+from app.api.inventory_router import generate_next_daily_barcode, _apply_product_updates
 
-router = APIRouter(prefix="/mobile", tags=["Mobile App API (Optimized & Read-Only)"])
+router = APIRouter(prefix="/mobile", tags=["Mobile App API"])
+
+def get_mobile_user(request: Request, db: Session = Depends(get_db)) -> User:
+    """Authenticates mobile requests via Bearer JWT or matching LAN Store Token."""
+    auth_hdr = request.headers.get("Authorization", "")
+    if auth_hdr.lower().startswith("bearer "):
+        token = auth_hdr[7:].strip()
+        payload = decode_access_token(token)
+        if payload and payload.get("sub"):
+            user = db.query(User).filter(User.username == payload["sub"], User.is_active == True).first()
+            if user:
+                return user
+    store_hdr = (request.headers.get("X-Store-Token") or "").strip().upper()
+    if store_hdr:
+        st = db.query(StoreSettings).first()
+        local_tok = (getattr(st, "store_token", None) or "").strip().upper()
+        if local_tok and store_hdr == local_tok:
+            owner = db.query(User).filter(User.is_active == True).order_by(User.id.asc()).first()
+            if owner:
+                return owner
+    raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Not authenticated")
 
 # -------------------------------------------------------------
 # Timezone Conversion Helpers (India Standard Time = UTC + 05:30)
@@ -114,7 +139,7 @@ def get_mobile_dashboard_overview(
     period: str = Query("TODAY", description="TODAY, YESTERDAY, WEEK, MONTH, YEAR, CUSTOM"),
     start_date: Optional[str] = Query(None, description="Start date YYYY-MM-DD for CUSTOM"),
     end_date: Optional[str] = Query(None, description="End date YYYY-MM-DD for CUSTOM"),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_mobile_user),
     db: Session = Depends(get_db)
 ):
     """
@@ -356,49 +381,72 @@ def get_mobile_dashboard_overview(
 # -------------------------------------------------------------
 @router.get("/inventory")
 def get_mobile_inventory_lookup(
-    search: Optional[str] = Query(None, description="Search product name or barcode"),
+    search: Optional[str] = Query(None, description="Search product name, barcode, shortcode, or speed dial"),
     category_id: Optional[int] = Query(None),
     low_stock_only: bool = Query(False),
+    sort_by: str = Query("NEWEST", description="NEWEST, NAME_ASC, NAME_DESC, STOCK_LOW, PRICE_ASC, PRICE_DESC"),
     page: int = Query(1, ge=1),
     limit: int = Query(50, le=200),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_mobile_user),
     db: Session = Depends(get_db)
 ):
     """
-    Sub-millisecond query engineered for large catalogs (10,000+ items).
-    Fetches only lightweight columns with index-friendly search and pagination.
+    High-speed paginated catalog lookup for mobile with full desktop parity & sorting.
     """
-    # 1. In-memory category lookup map (0 joins)
-    cat_cache_key = "cat_map"
-    cat_map = get_from_cache(cat_cache_key, ttl_seconds=60)
+    cat_map = get_from_cache("cat_map", ttl_seconds=60)
     if not cat_map:
         cats = db.query(Category.id, Category.name).all()
         cat_map = {c.id: c.name for c in cats}
-        set_in_cache(cat_cache_key, cat_map)
+        set_in_cache("cat_map", cat_map)
 
-    # 2. Select only lightweight columns needed by mobile
+    sub_map = get_from_cache("subcat_map", ttl_seconds=60)
+    if not sub_map:
+        subs = db.query(Subcategory.id, Subcategory.name).all()
+        sub_map = {s.id: s.name for s in subs}
+        set_in_cache("subcat_map", sub_map)
+
     query = db.query(
         Product.id,
         Product.name,
         Product.barcode,
         Product.category_id,
+        Product.subcategory_id,
+        Product.size,
+        Product.color,
+        Product.fabric,
+        Product.season,
+        Product.gst_percent,
+        Product.transportation_cost,
+        Product.vendor_code,
+        Product.is_speed_dial,
+        Product.speed_dial_code,
         Product.stock_quantity,
         Product.selling_price,
         Product.mrp,
         Product.purchase_price,
-        Product.min_stock_alert
+        Product.min_stock_alert,
+        Product.created_at
     ).filter(Product.is_active == True)
 
     if search and search.strip():
         term = search.strip()
-        # If barcode / numeric code: use fast prefix search
-        if term.isdigit() and len(term) >= 3:
-            query = query.filter(Product.barcode.like(f"{term}%"))
+        if term.isdigit() and len(term) >= 4:
+            query = query.filter(
+                or_(
+                    Product.barcode.like(f"{term}%"),
+                    func.upper(Product.speed_dial_code) == term.upper()
+                )
+            )
         else:
             query = query.filter(
                 or_(
                     Product.name.ilike(f"%{term}%"),
-                    Product.barcode.ilike(f"%{term}%")
+                    Product.barcode.ilike(f"%{term}%"),
+                    Product.speed_dial_code.ilike(f"%{term}%"),
+                    Product.fabric.ilike(f"%{term}%"),
+                    Product.size.ilike(f"%{term}%"),
+                    Product.color.ilike(f"%{term}%"),
+                    Product.vendor_code.ilike(f"%{term}%")
                 )
             )
 
@@ -408,13 +456,28 @@ def get_mobile_inventory_lookup(
     if low_stock_only:
         query = query.filter(Product.min_stock_alert >= 0, Product.stock_quantity <= Product.min_stock_alert)
 
+    sort_upper = (sort_by or "NEWEST").upper()
+    if sort_upper == "NAME_ASC":
+        order_clause = (Product.name.asc(), Product.id.desc())
+    elif sort_upper == "NAME_DESC":
+        order_clause = (Product.name.desc(), Product.id.desc())
+    elif sort_upper == "STOCK_LOW":
+        order_clause = (Product.stock_quantity.asc(), Product.id.desc())
+    elif sort_upper == "PRICE_ASC":
+        order_clause = (Product.selling_price.asc(), Product.id.desc())
+    elif sort_upper == "PRICE_DESC":
+        order_clause = (Product.selling_price.desc(), Product.id.desc())
+    else:
+        order_clause = (Product.id.desc(),)
+
     total_count = query.count()
     offset = (page - 1) * limit
-    products_raw = query.order_by(Product.name.asc()).offset(offset).limit(limit).all()
+    products_raw = query.order_by(*order_clause).offset(offset).limit(limit).all()
 
     items = []
     for p in products_raw:
         cat_name = cat_map.get(p.category_id, "General")
+        sub_name = sub_map.get(p.subcategory_id) if p.subcategory_id else None
         eff_min = p.min_stock_alert if p.min_stock_alert is not None else 3
         is_low = eff_min >= 0 and (p.stock_quantity or 0) <= eff_min
         items.append({
@@ -423,12 +486,24 @@ def get_mobile_inventory_lookup(
             "barcode": p.barcode or "—",
             "category": cat_name,
             "category_id": p.category_id,
+            "subcategory_id": p.subcategory_id,
+            "subcategory_name": sub_name,
+            "size": p.size,
+            "color": p.color,
+            "fabric": p.fabric,
+            "season": p.season,
+            "gst_percent": round(float(p.gst_percent or 0.0), 2),
+            "transportation_cost": round(float(p.transportation_cost or 0.0), 2),
+            "vendor_code": p.vendor_code,
+            "is_speed_dial": bool(p.is_speed_dial),
+            "speed_dial_code": p.speed_dial_code,
             "current_stock": p.stock_quantity or 0,
             "selling_price": round(float(p.selling_price or 0.0), 2),
             "mrp": round(float(p.mrp or p.selling_price or 0.0), 2),
             "purchase_price": round(float(p.purchase_price or 0.0), 2),
-            "min_stock": p.min_stock_alert or 3,
-            "is_low_stock": is_low
+            "min_stock": eff_min,
+            "is_low_stock": is_low,
+            "created_at": p.created_at.isoformat() if p.created_at else None,
         })
 
     return {
@@ -440,92 +515,445 @@ def get_mobile_inventory_lookup(
     }
 
 
+@router.get("/inventory/check-speed-dial/{code}")
+def mobile_check_speed_dial(code: str, exclude_id: Optional[int] = Query(None), db: Session = Depends(get_db)):
+    clean = (code or "").strip().upper()
+    if not clean:
+        return {"available": True}
+    q = db.query(Product).filter(Product.is_active == True, func.upper(Product.speed_dial_code) == clean)
+    if exclude_id:
+        q = q.filter(Product.id != exclude_id)
+    existing = q.first()
+    if existing:
+        return {"available": False, "conflict_name": existing.name}
+    return {"available": True}
+
+
+def _normalize_size_str(raw: Optional[str]) -> Optional[str]:
+    if not raw:
+        return None
+    s = str(raw).strip()
+    if s.lower() in ["standard", "none", "nan", "-", ""]:
+        return None
+    if s.lower() in ["free size", "freesize", "fs"]:
+        return "F SZ"
+    return s
+
+
+def _enqueue_mobile_print_job(
+    db: Session,
+    prod: Product,
+    copies: int,
+) -> MobilePrintQueueItem:
+    c_val = max(1, int(copies or 1))
+    existing = db.query(MobilePrintQueueItem).filter(MobilePrintQueueItem.barcode == prod.barcode).first()
+    if existing:
+        existing.copies = c_val
+        existing.product_name = prod.name
+        existing.size = prod.size
+        existing.color = prod.color
+        existing.fabric = prod.fabric
+        existing.mrp = float(prod.mrp or prod.selling_price or 0.0)
+        existing.selling_price = float(prod.selling_price or 0.0)
+        existing.product_id = prod.id
+        return existing
+    item = MobilePrintQueueItem(
+        product_id=prod.id,
+        product_name=prod.name,
+        barcode=prod.barcode,
+        size=prod.size,
+        color=prod.color,
+        fabric=prod.fabric,
+        mrp=float(prod.mrp or prod.selling_price or 0.0),
+        selling_price=float(prod.selling_price or 0.0),
+        copies=c_val,
+        source="MOBILE",
+    )
+    db.add(item)
+    return item
+
+
 # -------------------------------------------------------------
-# 4. Add Product from Mobile App Directly
+# 4. Add & Update Product from Mobile App Directly (Full Parity)
 # -------------------------------------------------------------
+class MobileVariantInput(BaseModel):
+    size: Optional[str] = None
+    color: Optional[str] = None
+    quantity: int = 1
+    speed_dial_code: Optional[str] = None
+
+
 class MobileAddProductRequest(BaseModel):
     name: str
     barcode: Optional[str] = None
     category_id: Optional[int] = None
+    subcategory_id: Optional[int] = None
+    size: Optional[str] = None
+    color: Optional[str] = None
+    fabric: Optional[str] = None
+    season: Optional[str] = None
+    gst_percent: float = 0.0
     purchase_price: float = 0.0
+    transportation_cost: float = 0.0
     selling_price: float = 0.0
     mrp: Optional[float] = None
     stock_quantity: int = 1
     min_stock_alert: int = 3
+    vendor_code: Optional[str] = None
+    speed_dial_code: Optional[str] = None
+    variants: Optional[List[MobileVariantInput]] = None
+    send_to_queue: bool = False
+    queue_copies: Optional[int] = None
+
+
+class MobileUpdateProductRequest(BaseModel):
+    name: Optional[str] = None
+    barcode: Optional[str] = None
+    category_id: Optional[int] = None
+    subcategory_id: Optional[int] = None
+    size: Optional[str] = None
+    color: Optional[str] = None
+    fabric: Optional[str] = None
+    season: Optional[str] = None
+    gst_percent: Optional[float] = None
+    purchase_price: Optional[float] = None
+    transportation_cost: Optional[float] = None
+    selling_price: Optional[float] = None
+    mrp: Optional[float] = None
+    stock_quantity: Optional[int] = None
+    add_stock_qty: Optional[int] = None
+    min_stock_alert: Optional[int] = None
+    vendor_code: Optional[str] = None
+    speed_dial_code: Optional[str] = None
+    send_to_queue: bool = False
+    queue_copies: Optional[int] = None
+
 
 @router.post("/inventory")
 def add_product_from_mobile(
     req: MobileAddProductRequest,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_mobile_user),
     db: Session = Depends(get_db)
 ):
-    """Adds a new product directly from the mobile app into the Dolly POS database."""
+    """Adds single or multi-size products directly from mobile into Dolly POS DB (barcodes 501-999)."""
     name_clean = req.name.strip()
     if not name_clean:
         raise HTTPException(status_code=400, detail="Product name is required")
 
-    # Generate barcode if empty
-    barcode = (req.barcode or "").strip()
-    if not barcode:
-        barcode = generate_next_daily_barcode(db)
+    gst_val = float(req.gst_percent or 0.0)
+    cgst_val = round(gst_val / 2.0, 2) if gst_val > 0 else 0.0
+    sgst_val = round(gst_val / 2.0, 2) if gst_val > 0 else 0.0
+    t_cost = float(req.transportation_cost or 0.0)
+    p_cost = float(req.purchase_price or 0.0)
+    s_price = float(req.selling_price or 0.0)
+    mrp_val = float(req.mrp) if req.mrp and req.mrp > 0 else s_price
+    eff_cost = p_cost + t_cost
+    margin_pct = round(((s_price - eff_cost) / eff_cost) * 100, 2) if eff_cost > 0 and s_price > 0 else 0.0
 
-    # Check barcode uniqueness
-    existing = db.query(Product).filter(Product.barcode == barcode).first()
-    if existing:
-        raise HTTPException(status_code=400, detail=f"A product with barcode '{barcode}' already exists: {existing.name}")
+    variant_rows = req.variants if req.variants and len(req.variants) > 0 else [
+        MobileVariantInput(size=req.size, color=req.color, quantity=max(0, int(req.stock_quantity or 0)), speed_dial_code=req.speed_dial_code)
+    ]
 
-    mrp_val = float(req.mrp) if req.mrp and req.mrp > 0 else float(req.selling_price)
+    reserved_codes = set()
+    reserved_sds = set()
+    base_ts = int(datetime.utcnow().timestamp())
+    created_list: List[Product] = []
 
-    new_prod = Product(
-        name=name_clean,
-        barcode=barcode,
-        category_id=req.category_id,
-        purchase_price=float(req.purchase_price),
-        selling_price=float(req.selling_price),
-        mrp=mrp_val,
-        stock_quantity=int(req.stock_quantity),
-        min_stock_alert=int(req.min_stock_alert),
-        is_active=True,
-        created_at=datetime.utcnow()
-    )
-    db.add(new_prod)
+    # Validate speed dials first before inserting anything
+    for idx, v in enumerate(variant_rows):
+        sd = (v.speed_dial_code or "").strip().upper() or None
+        if sd:
+            if sd in reserved_sds:
+                raise HTTPException(status_code=400, detail=f"Duplicate speed dial '{sd}' across sizes")
+            dup = db.query(Product).filter(Product.is_active == True, func.upper(Product.speed_dial_code) == sd).first()
+            if dup:
+                raise HTTPException(status_code=400, detail=f"Speed dial '{sd}' is already used by '{dup.name}'")
+            reserved_sds.add(sd)
+
+    for idx, v in enumerate(variant_rows):
+        bc = (req.barcode or "").strip() if idx == 0 else ""
+        if bc:
+            if db.query(Product).filter(Product.barcode == bc).first() or bc in reserved_codes:
+                if len(variant_rows) == 1:
+                    existing_p = db.query(Product).filter(Product.barcode == bc).first()
+                    raise HTTPException(status_code=400, detail=f"Barcode '{bc}' already exists: {existing_p.name if existing_p else bc}")
+                bc = ""
+        if not bc:
+            bc = generate_next_daily_barcode(db, reserved_codes=reserved_codes, source="mobile")
+        else:
+            reserved_codes.add(bc)
+
+        sz_norm = _normalize_size_str(v.size)
+        sd_clean = (v.speed_dial_code or "").strip().upper() or None
+        qty_val = max(0, int(v.quantity if v.quantity is not None else req.stock_quantity))
+        sku_val = f"DLY-{sz_norm or 'M'}-{base_ts}-{idx + 1}"
+
+        prod = Product(
+            name=name_clean,
+            barcode=bc,
+            sku=sku_val,
+            category_id=req.category_id,
+            subcategory_id=req.subcategory_id,
+            size=sz_norm,
+            color=(v.color or req.color or "").strip() or None,
+            fabric=(req.fabric or "").strip() or None,
+            season=(req.season or "").strip() or None,
+            vendor_code=(req.vendor_code or "").strip() or None,
+            purchase_price=p_cost,
+            transportation_cost=t_cost,
+            average_landed_cost=eff_cost,
+            selling_price=s_price,
+            mrp=mrp_val,
+            gst_percent=gst_val,
+            cgst_percent=cgst_val,
+            sgst_percent=sgst_val,
+            margin_percent=margin_pct,
+            stock_quantity=qty_val,
+            min_stock_alert=int(req.min_stock_alert if req.min_stock_alert is not None else 3),
+            is_speed_dial=bool(sd_clean),
+            speed_dial_code=sd_clean,
+            is_active=True,
+            created_at=datetime.utcnow(),
+        )
+        db.add(prod)
+        db.flush()
+
+        if qty_val > 0:
+            inventory_ledger_service.record_manual_stock_adjustment(
+                db=db, product=prod, new_stock_quantity=qty_val,
+                reason="Added from Mobile App", user_id=current_user.id
+            )
+        db.add(ProductPriceHistory(
+            product_id=prod.id,
+            old_purchase_price=0.0, new_purchase_price=p_cost,
+            old_selling_price=0.0, new_selling_price=s_price,
+            old_mrp=0.0, new_mrp=mrp_val,
+            reason="Mobile Add Product",
+            changed_by=current_user.full_name or current_user.username,
+        ))
+        if req.send_to_queue:
+            copies_val = req.queue_copies if (req.queue_copies and req.queue_copies > 0 and len(variant_rows) == 1) else max(1, qty_val)
+            _enqueue_mobile_print_job(db, prod, copies_val)
+        created_list.append(prod)
+
     db.commit()
-    db.refresh(new_prod)
+    for p in created_list:
+        db.refresh(p)
 
-    # Invalidate cached lists
     clear_cache_prefix("mobile_overview")
     clear_cache_prefix("cat_map")
-
     log_action(
-        db=db,
-        user_id=current_user.id,
-        action_type="CREATE",
-        entity="PRODUCT",
-        entity_id=str(new_prod.id),
-        details={"name": new_prod.name, "barcode": barcode, "source": "mobile"}
+        db=db, user_id=current_user.id, action_type="CREATE",
+        entity="PRODUCT", entity_id=str(created_list[0].id),
+        details={"name": name_clean, "count": len(created_list), "source": "mobile"}
     )
+    trigger_instant_cloud_sync()
 
+    first_p = created_list[0]
     return {
         "success": True,
-        "message": f"Product '{new_prod.name}' added successfully!",
+        "message": f"Added {len(created_list)} item(s) for '{first_p.name}'!",
+        "queued": bool(req.send_to_queue),
         "product": {
-            "id": new_prod.id,
-            "name": new_prod.name,
-            "barcode": new_prod.barcode,
-            "selling_price": new_prod.selling_price,
-            "stock_quantity": new_prod.stock_quantity
-        }
+            "id": first_p.id,
+            "name": first_p.name,
+            "barcode": first_p.barcode,
+            "selling_price": first_p.selling_price,
+            "stock_quantity": first_p.stock_quantity,
+        },
+        "products": [{"id": p.id, "barcode": p.barcode, "size": p.size, "stock_quantity": p.stock_quantity} for p in created_list],
     }
 
 
+@router.put("/inventory/{product_id}")
+def update_product_from_mobile(
+    product_id: int,
+    req: MobileUpdateProductRequest,
+    current_user: User = Depends(get_mobile_user),
+    db: Session = Depends(get_db)
+):
+    """Updates an existing product (fields, AVCO restock, speed dial, and optional barcode print queue) from mobile."""
+    product = db.query(Product).options(
+        joinedload(Product.category),
+        joinedload(Product.subcategory)
+    ).filter(Product.id == product_id, Product.is_active == True).first()
+    if not product:
+        raise HTTPException(status_code=404, detail="Product not found")
+
+    orig_prices = (
+        product.purchase_price,
+        getattr(product, "transportation_cost", 0.0) or 0.0,
+        product.selling_price,
+        product.mrp,
+    )
+
+    update_data = req.model_dump(exclude_unset=True)
+    add_qty = int(update_data.pop("add_stock_qty", 0) or 0)
+    send_to_queue = bool(update_data.pop("send_to_queue", False))
+    queue_copies = update_data.pop("queue_copies", None)
+
+    if add_qty > 0:
+        update_data.pop("stock_quantity", None)
+        inward_cost = update_data.get("purchase_price", product.purchase_price)
+        inward_transport = update_data.get("transportation_cost", getattr(product, "transportation_cost", 0.0) or 0.0)
+        movement = inventory_ledger_service.record_purchase_inward(
+            db=db, product=product, quantity=add_qty,
+            unit_cost_price=inward_cost, allocated_freight=inward_transport,
+            purchase_number=None, user_id=current_user.id
+        )
+        movement.reason = f"Mobile Restock (+{add_qty} pcs)"
+
+    p_out = _apply_product_updates(
+        db=db, product=product, update_data=update_data,
+        current_user=current_user,
+        reason=f"Mobile Restock (+{add_qty} pcs)" if add_qty > 0 else "Mobile Update",
+        use_avco_for_margin=(add_qty > 0),
+        orig_prices=orig_prices,
+        action_type="RESTOCK_PRODUCT" if add_qty > 0 else "UPDATE_PRODUCT"
+    )
+    if send_to_queue:
+        db.refresh(product)
+        copies_val = queue_copies if (queue_copies and queue_copies > 0) else max(1, add_qty or product.stock_quantity or 1)
+        _enqueue_mobile_print_job(db, product, copies_val)
+        db.commit()
+
+    clear_cache_prefix("mobile_overview")
+    return {"success": True, "message": f"Updated '{product.name}'", "product": p_out.model_dump()}
+
+
 # -------------------------------------------------------------
-# 5. Categories List (For Mobile "+ Add Product" Dropdown)
+# 5. Categories & Subcategories List
 # -------------------------------------------------------------
 @router.get("/categories")
 def get_mobile_categories(db: Session = Depends(get_db)):
-    """Returns category list for mobile app product creation."""
-    cats = db.query(Category).order_by(Category.name.asc()).all()
-    return [{"id": c.id, "name": c.name} for c in cats]
+    """Returns category list with nested subcategories for mobile product creation."""
+    cats = db.query(Category).options(joinedload(Category.subcategories)).order_by(Category.name.asc()).all()
+    return [
+        {
+            "id": c.id,
+            "name": c.name,
+            "subcategories": sorted(
+                [{"id": s.id, "name": s.name} for s in (c.subcategories or [])],
+                key=lambda x: x["name"].lower()
+            )
+        }
+        for c in cats
+    ]
+
+
+# -------------------------------------------------------------
+# 5b. Mobile Print Queue (Managed from Mobile & Desktop Barcode Studio)
+# -------------------------------------------------------------
+class MobilePrintQueueAddRequest(BaseModel):
+    product_id: Optional[int] = None
+    barcode: Optional[str] = None
+    product_name: Optional[str] = None
+    size: Optional[str] = None
+    color: Optional[str] = None
+    fabric: Optional[str] = None
+    mrp: Optional[float] = 0.0
+    selling_price: Optional[float] = 0.0
+    copies: int = 1
+
+
+class MobilePrintQueueCopiesUpdate(BaseModel):
+    copies: int
+
+
+@router.get("/print-queue")
+def get_mobile_print_queue(db: Session = Depends(get_db)):
+    rows = db.query(MobilePrintQueueItem).order_by(MobilePrintQueueItem.created_at.desc()).all()
+    items = [
+        {
+            "id": r.id,
+            "product_id": r.product_id,
+            "product_name": r.product_name,
+            "barcode": r.barcode,
+            "size": r.size,
+            "color": r.color,
+            "fabric": r.fabric,
+            "mrp": r.mrp,
+            "selling_price": r.selling_price,
+            "copies": r.copies,
+            "source": r.source,
+            "created_at": r.created_at.isoformat() if r.created_at else None,
+        }
+        for r in rows
+    ]
+    return {"items": items, "total_copies": sum(r.copies for r in rows)}
+
+
+@router.post("/print-queue")
+def add_to_mobile_print_queue(req: MobilePrintQueueAddRequest, db: Session = Depends(get_db)):
+    copies_val = max(1, int(req.copies or 1))
+    prod = None
+    if req.product_id:
+        prod = db.query(Product).filter(Product.id == req.product_id).first()
+    elif req.barcode:
+        prod = db.query(Product).filter(Product.barcode == req.barcode.strip()).first()
+
+    if prod:
+        existing = db.query(MobilePrintQueueItem).filter(MobilePrintQueueItem.barcode == prod.barcode).first()
+        if existing:
+            existing.copies = existing.copies + copies_val
+            db.commit()
+            db.refresh(existing)
+            return {"status": "success", "id": existing.id, "copies": existing.copies}
+        item = _enqueue_mobile_print_job(db, prod, copies_val)
+        db.commit()
+        db.refresh(item)
+        return {"status": "success", "id": item.id, "copies": item.copies}
+
+    bc_val = (req.barcode or "").strip()
+    if not bc_val:
+        raise HTTPException(status_code=400, detail="Product or barcode required")
+    existing = db.query(MobilePrintQueueItem).filter(MobilePrintQueueItem.barcode == bc_val).first()
+    if existing:
+        existing.copies = existing.copies + copies_val
+        db.commit()
+        db.refresh(existing)
+        return {"status": "success", "id": existing.id, "copies": existing.copies}
+
+    item = MobilePrintQueueItem(
+        product_id=req.product_id,
+        product_name=(req.product_name or bc_val).strip(),
+        barcode=bc_val,
+        size=req.size,
+        color=req.color,
+        fabric=req.fabric,
+        mrp=float(req.mrp or req.selling_price or 0.0),
+        selling_price=float(req.selling_price or req.mrp or 0.0),
+        copies=copies_val,
+        source="MOBILE",
+    )
+    db.add(item)
+    db.commit()
+    db.refresh(item)
+    return {"status": "success", "id": item.id, "copies": item.copies}
+
+
+@router.put("/print-queue/{item_id}")
+def update_mobile_print_queue_copies(item_id: int, req: MobilePrintQueueCopiesUpdate, db: Session = Depends(get_db)):
+    item = db.query(MobilePrintQueueItem).filter(MobilePrintQueueItem.id == item_id).first()
+    if not item:
+        raise HTTPException(status_code=404, detail="Queued label not found")
+    item.copies = max(1, int(req.copies or 1))
+    db.commit()
+    return {"status": "success", "copies": item.copies}
+
+
+@router.delete("/print-queue/{item_id}")
+def delete_mobile_print_queue_item(item_id: int, db: Session = Depends(get_db)):
+    db.query(MobilePrintQueueItem).filter(MobilePrintQueueItem.id == item_id).delete()
+    db.commit()
+    return {"status": "success"}
+
+
+@router.delete("/print-queue")
+def clear_mobile_print_queue(db: Session = Depends(get_db)):
+    db.query(MobilePrintQueueItem).delete()
+    db.commit()
+    return {"status": "success"}
 
 
 # -------------------------------------------------------------
@@ -538,7 +966,7 @@ def get_mobile_reports(
     report_type: str = Query("SALES", description="SALES, PAYMENTS, CATEGORIES, EXPENSES, DAMAGED, PLANNER"),
     limit: int = Query(25, le=10000),
     export: bool = Query(False),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_mobile_user),
     db: Session = Depends(get_db)
 ):
     """
@@ -874,7 +1302,7 @@ def get_mobile_reports(
 @router.get("/customers/khata")
 def get_mobile_customers_khata(
     search: Optional[str] = Query(None, description="Search by name or phone"),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_mobile_user),
     db: Session = Depends(get_db)
 ):
     """
@@ -930,7 +1358,7 @@ def get_mobile_customers_khata(
 # -------------------------------------------------------------
 @router.get("/backup-download")
 def download_database_backup_to_mobile(
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_mobile_user),
     db: Session = Depends(get_db)
 ):
     """
@@ -1000,11 +1428,12 @@ class MobileVendorPayment(BaseModel):
     reference_no: Optional[str] = None
     notes: Optional[str] = None
     payment_type: Optional[str] = "ADVANCE"
+    payment_date: Optional[str] = None
 
 @router.get("/vendors")
 def get_mobile_vendors(
     search: Optional[str] = Query(None, description="Search by name, phone or company"),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_mobile_user),
     db: Session = Depends(get_db)
 ):
     from app.models.vendor import Vendor
@@ -1050,7 +1479,7 @@ def get_mobile_vendors(
 @router.post("/vendors")
 def create_mobile_vendor(
     payload: MobileVendorCreate,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_mobile_user),
     db: Session = Depends(get_db)
 ):
     from app.models.vendor import Vendor, VendorLedger, VendorLedgerType
@@ -1111,7 +1540,7 @@ def create_mobile_vendor(
 def update_mobile_vendor(
     vendor_id: int,
     payload: MobileVendorUpdate,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_mobile_user),
     db: Session = Depends(get_db)
 ):
     from app.models.vendor import Vendor
@@ -1120,8 +1549,14 @@ def update_mobile_vendor(
         raise HTTPException(status_code=404, detail="Vendor not found")
 
     for k, val in payload.model_dump(exclude_unset=True).items():
-        if val is not None:
-            setattr(vendor, k, val)
+        if not hasattr(vendor, k):
+            continue
+        if k in ["name", "phone"]:
+            if isinstance(val, str) and val.strip():
+                setattr(vendor, k, val.strip())
+        else:
+            cleaned = val.strip() if isinstance(val, str) else val
+            setattr(vendor, k, cleaned if cleaned != "" else None)
 
     db.commit()
     db.refresh(vendor)
@@ -1136,7 +1571,7 @@ def update_mobile_vendor(
 def record_mobile_vendor_payment(
     vendor_id: int,
     payload: MobileVendorPayment,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_mobile_user),
     db: Session = Depends(get_db)
 ):
     from app.models.vendor import Vendor, VendorLedger, VendorLedgerType
@@ -1172,6 +1607,13 @@ def record_mobile_vendor_payment(
             notes=payload.notes or "Payment via Dolly POS Mobile App"
         )
 
+    if payload.payment_date:
+        try:
+            parsed_dt = datetime.strptime(payload.payment_date.strip()[:10], "%Y-%m-%d")
+            ledger.created_at = parsed_dt.replace(hour=6, minute=30)  # Noon IST stored cleanly as UTC
+        except Exception:
+            pass
+
     vendor.outstanding_due = new_due
     db.add(ledger)
     db.commit()
@@ -1193,7 +1635,7 @@ def record_mobile_vendor_payment(
 @router.get("/vendors/{vendor_id}/ledger")
 def get_mobile_vendor_ledger(
     vendor_id: int,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_mobile_user),
     db: Session = Depends(get_db)
 ):
     from app.models.vendor import VendorLedger
@@ -1214,3 +1656,168 @@ def get_mobile_vendor_ledger(
             "created_at": (e.created_at + IST_OFFSET).strftime("%d %b %Y, %I:%M %p") if e.created_at else None
         })
     return rows
+
+
+# -------------------------------------------------------------
+# 10. Customer Demand Register (LAN-First Two-Way Mobile API)
+# -------------------------------------------------------------
+class MobileDemandCreate(BaseModel):
+    item_description: str
+    category_name: Optional[str] = None
+    preferred_size: Optional[str] = None
+    preferred_color: Optional[str] = None
+    customer_name: Optional[str] = None
+    customer_phone: Optional[str] = None
+    urgency: Optional[str] = "NORMAL"
+    notes: Optional[str] = None
+
+
+class MobileDemandStatusUpdate(BaseModel):
+    status: str
+    item_description: Optional[str] = None
+    customer_phone: Optional[str] = None
+
+
+def _clean_demand_notes(raw: Optional[str]) -> str:
+    if not raw:
+        return ""
+    return raw.replace("Logged remotely from Dolly POS Mobile App", "").strip()
+
+
+def _normalize_demand_status(raw: str) -> LostDemandStatus:
+    s = (raw or "").strip().upper()
+    if s in ["FULFILLED", "ARRIVED", "STOCK ARRIVED", "RECEIVED", "COMPLETED"]:
+        return LostDemandStatus.FULFILLED
+    if s in ["ORDERED", "ORDERED_WITH_VENDOR"]:
+        return LostDemandStatus.ORDERED_WITH_VENDOR
+    return LostDemandStatus.PENDING_PROCUREMENT
+
+
+@router.get("/demands")
+def get_mobile_demands(
+    status: Optional[str] = Query(None),
+    current_user: User = Depends(get_mobile_user),
+    db: Session = Depends(get_db)
+):
+    query = db.query(LostDemand)
+    if status and status.upper() != "ALL":
+        query = query.filter(LostDemand.status == _normalize_demand_status(status))
+    logs = query.order_by(desc(LostDemand.created_at), desc(LostDemand.id)).all()
+    out = []
+    for d in logs:
+        raw_notes = _clean_demand_notes(d.notes)
+        src = getattr(d, "source", None) or ("MOBILE" if (d.notes and "Mobile App" in d.notes) else "DESKTOP")
+        ist_dt = (d.created_at + IST_OFFSET) if d.created_at else None
+        out.append({
+            "id": d.id,
+            "item_description": d.item_description,
+            "category_name": d.category_name or "Kids Wear",
+            "preferred_size": d.preferred_size or "",
+            "preferred_color": d.preferred_color or "",
+            "customer_name": d.customer_name or "",
+            "customer_phone": d.customer_phone or "",
+            "request_count": d.request_count,
+            "urgency": d.urgency.value if hasattr(d.urgency, "value") else str(d.urgency),
+            "status": d.status.value if hasattr(d.status, "value") else str(d.status),
+            "notes": raw_notes,
+            "source": src,
+            "created_at": ist_dt.strftime("%d %b, %I:%M %p") if ist_dt else "",
+        })
+    return {"demands": out}
+
+
+@router.post("/demands")
+def create_mobile_demand(
+    req: MobileDemandCreate,
+    current_user: User = Depends(get_mobile_user),
+    db: Session = Depends(get_db)
+):
+    clean_desc = (req.item_description or "").strip()
+    if not clean_desc:
+        raise HTTPException(status_code=400, detail="Item description is required")
+    try:
+        urg = LostDemandUrgency((req.urgency or "NORMAL").upper())
+    except Exception:
+        urg = LostDemandUrgency.NORMAL
+
+    existing = db.query(LostDemand).filter(
+        LostDemand.item_description.ilike(clean_desc),
+        LostDemand.status == LostDemandStatus.PENDING_PROCUREMENT
+    ).first()
+    if existing:
+        existing.request_count += 1
+        if req.customer_name and not existing.customer_name:
+            existing.customer_name = req.customer_name
+        if req.customer_phone and not existing.customer_phone:
+            existing.customer_phone = req.customer_phone
+        if req.notes:
+            existing.notes = f"{_clean_demand_notes(existing.notes)}; {req.notes.strip()}".strip("; ")
+        db.commit()
+        trigger_instant_cloud_sync()
+        return {"success": True, "id": existing.id, "request_count": existing.request_count}
+
+    new_d = LostDemand(
+        item_description=clean_desc,
+        category_name=req.category_name,
+        preferred_size=req.preferred_size,
+        preferred_color=req.preferred_color,
+        customer_name=req.customer_name,
+        customer_phone=req.customer_phone,
+        request_count=1,
+        urgency=urg,
+        status=LostDemandStatus.PENDING_PROCUREMENT,
+        notes=req.notes.strip() if req.notes else None,
+        source="MOBILE",
+        created_at=datetime.utcnow(),
+    )
+    db.add(new_d)
+    db.commit()
+    db.refresh(new_d)
+    trigger_instant_cloud_sync()
+    return {"success": True, "id": new_d.id}
+
+
+def _find_demand_row(db: Session, demand_id: int, item_description: Optional[str] = None, customer_phone: Optional[str] = None):
+    cand_ids = [demand_id]
+    if demand_id >= 100000:
+        cand_ids.append(demand_id - 100000)
+    row = db.query(LostDemand).filter(LostDemand.id.in_(cand_ids)).first()
+    if not row and item_description and item_description.strip():
+        q = db.query(LostDemand).filter(func.lower(LostDemand.item_description) == item_description.strip().lower())
+        if customer_phone and customer_phone.strip():
+            q = q.filter(LostDemand.customer_phone == customer_phone.strip())
+        row = q.first()
+    return row
+
+
+@router.put("/demands/{demand_id}/status")
+def update_mobile_demand_status(
+    demand_id: int,
+    req: MobileDemandStatusUpdate,
+    current_user: User = Depends(get_mobile_user),
+    db: Session = Depends(get_db)
+):
+    row = _find_demand_row(db, demand_id, req.item_description, req.customer_phone)
+    if not row:
+        raise HTTPException(status_code=404, detail="Demand record not found")
+    row.status = _normalize_demand_status(req.status)
+    db.commit()
+    trigger_instant_cloud_sync()
+    return {"success": True, "status": row.status.value}
+
+
+@router.delete("/demands/{demand_id}")
+def delete_mobile_demand(
+    demand_id: int,
+    item_description: Optional[str] = Query(None),
+    customer_phone: Optional[str] = Query(None),
+    current_user: User = Depends(get_mobile_user),
+    db: Session = Depends(get_db)
+):
+    row = _find_demand_row(db, demand_id, item_description, customer_phone)
+    if not row:
+        raise HTTPException(status_code=404, detail="Demand record not found")
+    db.delete(row)
+    db.commit()
+    trigger_instant_cloud_sync()
+    return {"success": True}

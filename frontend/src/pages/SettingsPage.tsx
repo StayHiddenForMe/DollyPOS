@@ -487,7 +487,11 @@ export const SettingsPage: React.FC = () => {
   const fetchCategories = async () => {
     try {
       const res = await api.get('/categories');
-      setCategories(res.data);
+      const sorted = (res.data || []).map((c: Category) => ({
+        ...c,
+        subcategories: [...(c.subcategories || [])].sort((a, b) => (a.id ?? 0) - (b.id ?? 0)),
+      }));
+      setCategories(sorted);
     } catch (e) {
       console.error(e);
     }

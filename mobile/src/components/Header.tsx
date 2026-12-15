@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { View, Text, StyleSheet, TouchableOpacity, ActivityIndicator } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { RefreshCw, Wifi, WifiOff, Bell, Laptop, Store, ChevronDown } from 'lucide-react-native';
+import { RefreshCw, Wifi, Cloud, Bell, Laptop, Store, ChevronDown } from 'lucide-react-native';
 import { useConnection } from '../context/ConnectionContext';
 import { useTheme } from '../context/ThemeContext';
 import { useNotifications } from '../context/NotificationContext';
@@ -34,7 +34,7 @@ export const Header: React.FC<HeaderProps> = ({
 }) => {
   const insets = useSafeAreaInsets();
   const { colors, isDark } = useTheme();
-  const { isOnline, isPosOnline, latencyMs, networkInfo, activeStore, checkConnection } = useConnection();
+  const { isOnline, isPosOnline, latencyMs, networkInfo, activeStore, transportMode, checkConnection } = useConnection();
   const { alertCount: globalAlertCount, lowStockItems: globalLowStockItems } = useNotifications();
   const [showNotifications, setShowNotifications] = useState(false);
   const [showStoreSwitcher, setShowStoreSwitcher] = useState(false);
@@ -84,40 +84,46 @@ export const Header: React.FC<HeaderProps> = ({
           </View>
 
           <View style={styles.actions}>
-            {/* Laptop POS Connection Status Badge */}
-            <TouchableOpacity
-              activeOpacity={0.7}
-              onPress={() => checkConnection()}
-              style={[
-                styles.statusBadge,
-                {
-                  backgroundColor: isPosOnline
-                    ? (isDark ? 'rgba(16, 185, 129, 0.15)' : '#ecfdf5')
-                    : (isDark ? 'rgba(245, 158, 11, 0.15)' : '#fffbeb'),
-                  borderColor: isPosOnline ? '#10b981' : '#f59e0b',
-                },
-              ]}
-            >
-              <View
-                style={[
-                  styles.statusDot,
-                  { backgroundColor: isPosOnline ? '#10b981' : '#f59e0b' },
-                ]}
-              />
-              <Laptop size={11} color={isPosOnline ? '#10b981' : '#f59e0b'} />
-              <Text
-                style={[
-                  styles.statusText,
-                  {
-                    color: isPosOnline
-                      ? (isDark ? '#6ee7b7' : '#047857')
-                      : (isDark ? '#fcd34d' : '#b45309'),
-                  },
-                ]}
-              >
-                {isPosOnline ? 'POS Online' : 'POS Offline'}
-              </Text>
-            </TouchableOpacity>
+            {/* Laptop POS Connection Status Badge (Truthful Wi-Fi LAN vs Cloud Hub vs Offline) */}
+            {(() => {
+              const isLan = transportMode === 'WIFI_LAN';
+              const isCloudLive = transportMode === 'CLOUD_HUB' && isPosOnline;
+              const badgeColor = isLan ? '#10b981' : isCloudLive ? '#7c3aed' : '#f59e0b';
+              const badgeBg = isLan
+                ? isDark ? 'rgba(16, 185, 129, 0.15)' : '#ecfdf5'
+                : isCloudLive
+                ? isDark ? 'rgba(124, 58, 237, 0.18)' : '#f5f3ff'
+                : isDark ? 'rgba(245, 158, 11, 0.15)' : '#fffbeb';
+              const badgeText = isLan
+                ? isDark ? '#6ee7b7' : '#047857'
+                : isCloudLive
+                ? isDark ? '#c4b5fd' : '#6d28d9'
+                : isDark ? '#fcd34d' : '#b45309';
+              const label = isLan
+                ? 'LAN'
+                : isCloudLive
+                ? 'Cloud'
+                : transportMode === 'CLOUD_HUB'
+                ? 'Cached'
+                : 'Offline';
+              return (
+                <TouchableOpacity
+                  activeOpacity={0.7}
+                  onPress={() => checkConnection()}
+                  style={[styles.statusBadge, { backgroundColor: badgeBg, borderColor: badgeColor }]}
+                >
+                  <View style={[styles.statusDot, { backgroundColor: badgeColor }]} />
+                  {isLan ? (
+                    <Wifi size={12} color={badgeColor} />
+                  ) : transportMode === 'CLOUD_HUB' ? (
+                    <Cloud size={12} color={badgeColor} />
+                  ) : (
+                    <Laptop size={12} color={badgeColor} />
+                  )}
+                  <Text style={[styles.statusText, { color: badgeText }]}>{label}</Text>
+                </TouchableOpacity>
+              );
+            })()}
 
             {/* Notification Bell Icon */}
             <TouchableOpacity

@@ -5,10 +5,24 @@ export interface VersionRelease {
   highlights: string[];
 }
 
-export const APP_VERSION = 'v2.7.0';
-export const RELEASE_DATE = '2026-12-14';
+export const APP_VERSION = 'v3.0.1';
+export const RELEASE_DATE = '2026-12-15';
 
 export const VERSION_HISTORY: VersionRelease[] = [
+  {
+    version: 'v3.0.1',
+    date: '2026-12-15',
+    title: 'LAN-First Mobile Companion, Fast Product Studio, Vendors UPI QR, Demand Bridge & Desktop Polish',
+    highlights: [
+      'LAN-First Mobile Companion & Live Transport Telemetry: Inside shop Wi-Fi, the phone talks directly to Laptop POS (10–33ms, 0 bytes cloud usage, 20s auto-refresh); outside shop on 4G/5G, Cloud Hub auto-recovers snapshots (`needs_full_sync`) while Settings & Header clearly show `Wi-Fi Direct (LAN)` vs `Mobile Network / Cloud Hub`, exact Last Sync timestamp, and Wi-Fi Check diagnostics',
+      'Partitioned Daily 890 Barcodes (001–500 Laptop / 501–999 Mobile): Prevents barcode collisions between simultaneous desktop and mobile stock entries with automatic overflow & uniqueness guards',
+      'Fast Isolated Mobile Product Studio & Camera Scanner: Lag-free Add/Edit Product modal with Category, Subcategory, Style Short Codes (H/S, R/N, BTN, COL, HD, SKM, TP), Multi-Size Set Breakdown, Color, Season, GST %, Transport Cost, Speed Dial duplicate checks, Moving AVCO restocks, camera barcode scanning, and newly-added-first catalog order',
+      'Vendors & Dues Entry + Camera UPI QR Scanner: Record Vendor payments or bill dues (`Amount`, `Date`, `Mode`) syncing 2-way with Laptop ledgers, scan Vendor UPI QR codes directly via camera to save & launch GPay/PhonePe/Paytm, and cleanly clear/edit optional UPI & bank details',
+      'Customer Demand Register Bridge: Add demand logs from Mobile with Mobile/Laptop origin icons, clean formatted timestamps, and read-only status badges synced 2-way with Laptop POS updates and deletions',
+      'Responsive Keyboard Modals & Dedicated Mobile Print Queue: Smooth keyboard-aware modal sheets with hidden bottom tabs while typing; queue barcode stickers from Mobile and refresh/print inside the dedicated Mobile Print Queue tab in Desktop Barcode Studio (with Refresh Mobile Queue shown exclusively on that tab)',
+      'Stable Category & Subcategory Ordering: Preserved deterministic Subcategory ordering on PostgreSQL queries and updates in Settings → Categories so adding or editing items never shuffles existing subcategories'
+    ]
+  },
   {
     version: 'v2.7.0',
     date: '2026-12-14',

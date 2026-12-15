@@ -31,9 +31,25 @@ echo =====================================================================
 echo          DOLLY POS - ONE-CLICK LOCAL WI-FI UNBLOCK UTILITY
 echo =====================================================================
 echo.
-echo 1. Configuring Windows Firewall to allow incoming Port 8000...
+echo 1. Configuring Windows Firewall to allow incoming Port 8000 (Production)...
 netsh advfirewall firewall delete rule name="DollyPOS Port 8000" >nul 2>&1
 netsh advfirewall firewall add rule name="DollyPOS Port 8000" dir=in action=allow protocol=TCP localport=8000 profile=any >nul 2>&1
+netsh advfirewall firewall delete rule name="DollyPOS Expo Metro 8081" >nul 2>&1
+netsh advfirewall firewall add rule name="DollyPOS Expo Metro 8081" dir=in action=allow protocol=TCP localport=8081 profile=any >nul 2>&1
+echo    Cleaning any Windows Private-profile Block rules & allowing Node.js / Python / DollyPOS...
+powershell -NoProfile -Command "Get-NetFirewallRule -Direction Inbound | Where-Object { $_.Action -eq 'Block' -and $_.DisplayName -match 'Python|Node\.js|DollyPOS' } | Remove-NetFirewallRule -ErrorAction SilentlyContinue" >nul 2>&1
+netsh advfirewall firewall delete rule name="DollyPOS Node.js Allow" >nul 2>&1
+if exist "C:\Program Files\nodejs\node.exe" (
+    netsh advfirewall firewall add rule name="DollyPOS Node.js Allow" dir=in action=allow program="C:\Program Files\nodejs\node.exe" profile=any >nul 2>&1
+)
+netsh advfirewall firewall delete rule name="DollyPOS Python Allow" >nul 2>&1
+if exist "C:\Python314\python.exe" (
+    netsh advfirewall firewall add rule name="DollyPOS Python Allow" dir=in action=allow program="C:\Python314\python.exe" profile=any >nul 2>&1
+)
+netsh advfirewall firewall delete rule name="DollyPOS Installed App Allow" >nul 2>&1
+if exist "%LOCALAPPDATA%\DollyPOS\DollyPOS.exe" (
+    netsh advfirewall firewall add rule name="DollyPOS Installed App Allow" dir=in action=allow program="%LOCALAPPDATA%\DollyPOS\DollyPOS.exe" profile=any >nul 2>&1
+)
 if %errorlevel% equ 0 (
     echo    [SUCCESS] Inbound Port 8000 allowed in Windows Firewall!
 ) else (

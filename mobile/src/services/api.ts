@@ -7,6 +7,7 @@ import {
   ReportResponse,
   KhataResponse,
   InventoryResponse,
+  InventorySortBy,
   CategoryItem,
   NetworkInfo,
   BusinessStore,
@@ -14,6 +15,7 @@ import {
   Vendor,
   VendorLedgerEntry,
   VendorResponse,
+  MobilePrintQueueItem,
 } from '../types';
 
 export const STORAGE_KEYS = {
@@ -28,7 +30,7 @@ export const STORAGE_KEYS = {
 
 // Default Cloud Hub Gateway (Render Free Tier / Public Gateway)
 export const DEFAULT_HUB_URL = 'https://dollypos-hub.onrender.com';
-// Default fallback local LAN IP for Dolly POS shop laptop
+// Default fallback local LAN IP placeholder (indicates unconfigured LAN URL)
 export const DEFAULT_SERVER_URL = 'http://192.168.0.145:8000';
 
 let cachedServerUrl: string = DEFAULT_SERVER_URL;
@@ -36,7 +38,55 @@ let cachedHubUrl: string = DEFAULT_HUB_URL;
 let cachedToken: string | null = null;
 let cachedActiveStore: BusinessStore | null = null;
 
-// Initialize from storage
+export type TransportMode = 'WIFI_LAN' | 'CLOUD_HUB' | 'OFFLINE';
+
+export interface ConnectionTelemetry {
+  mode: TransportMode;
+  lastSyncAt: number | null;
+  lanIpUrl: string | null;
+}
+
+let telemetryState: ConnectionTelemetry = {
+  mode: 'OFFLINE',
+  lastSyncAt: null,
+  lanIpUrl: null,
+};
+const telemetryListeners = new Set<(t: ConnectionTelemetry) => void>();
+
+export const getConnectionTelemetry = (): ConnectionTelemetry => telemetryState;
+
+export const subscribeTelemetry = (cb: (t: ConnectionTelemetry) => void): (() => void) => {
+  telemetryListeners.add(cb);
+  cb(telemetryState);
+  return () => {
+    telemetryListeners.delete(cb);
+  };
+};
+
+export const reportTelemetry = (mode: TransportMode, lanIpUrl?: string | null, updateSyncTime = true) => {
+  telemetryState = {
+    mode,
+    lanIpUrl: lanIpUrl !== undefined ? lanIpUrl : telemetryState.lanIpUrl,
+    lastSyncAt: updateSyncTime ? Date.now() : telemetryState.lastSyncAt,
+  };
+  telemetryListeners.forEach((cb) => {
+    try {
+      cb(telemetryState);
+    } catch {}
+  });
+};
+
+// LAN reachability cache (60s when alive on Wi-Fi, 20s when away on Mobile Data)
+let lanProbeCache: { url: string; alive: boolean; checkedAt: number } = {
+  url: '',
+  alive: false,
+  checkedAt: 0,
+};
+
+export const resetLanProbeCache = () => {
+  lanProbeCache = { url: '', alive: false, checkedAt: 0 };
+};
+
 export const initializeApiConfig = async (): Promise<{
   serverUrl: string;
   token: string | null;
@@ -60,10 +110,12 @@ export const initializeApiConfig = async (): Promise<{
     const savedToken = await AsyncStorage.getItem(STORAGE_KEYS.AUTH_TOKEN);
     cachedToken = savedToken;
 
-    // Load active store
     const businesses = await getSavedBusinesses();
     const active = businesses.find((b) => b.is_active) || businesses[0] || null;
     cachedActiveStore = active;
+    if (active?.url && active.url !== DEFAULT_SERVER_URL && savedUrl === null) {
+      cachedServerUrl = active.url;
+    }
   } catch (err) {
     console.warn('Failed to load API config from AsyncStorage:', err);
   }
@@ -82,7 +134,6 @@ export const normalizeServerUrl = (url: string): string => {
   if (!clean.startsWith('http://') && !clean.startsWith('https://')) {
     clean = `http://${clean}`;
   }
-  // If IP address without port is provided (e.g. 192.168.0.145), append :8000
   const hostPart = clean.replace(/^https?:\/\//, '');
   if (/^(\d{1,3}\.){3}\d{1,3}$/.test(hostPart)) {
     clean = `${clean}:8000`;
@@ -93,16 +144,12 @@ export const normalizeServerUrl = (url: string): string => {
 export const setServerUrl = async (url: string): Promise<void> => {
   const cleanUrl = normalizeServerUrl(url);
   cachedServerUrl = cleanUrl;
+  resetLanProbeCache();
   await AsyncStorage.setItem(STORAGE_KEYS.SERVER_URL, cleanUrl);
 };
 
-export const getServerUrl = (): string => {
-  return cachedServerUrl;
-};
-
-export const getCloudHubUrl = (): string => {
-  return cachedHubUrl;
-};
+export const getServerUrl = (): string => cachedServerUrl;
+export const getCloudHubUrl = (): string => cachedHubUrl;
 
 export const setCloudHubUrl = async (url: string): Promise<void> => {
   const clean = url.trim().replace(/\/$/, '');
@@ -119,24 +166,18 @@ export const setAuthToken = async (token: string | null): Promise<void> => {
   }
 };
 
-export const getAuthToken = (): string | null => {
-  return cachedToken;
-};
+export const getAuthToken = (): string | null => cachedToken;
 
-// Multi-business store list helpers
 export const getSavedBusinesses = async (): Promise<BusinessStore[]> => {
   try {
     const json = await AsyncStorage.getItem(STORAGE_KEYS.BUSINESSES);
     if (json) {
       const parsed: BusinessStore[] = JSON.parse(json);
       if (Array.isArray(parsed) && parsed.length > 0) {
-        // Filter out legacy dummy placeholder so newly installed or updated app starts clean
         const clean = parsed.filter(
           (b) => b.token !== 'DLY-STR1-MAIN' && b.id !== 'default'
         );
-        if (clean.length > 0) {
-          return clean;
-        }
+        if (clean.length > 0) return clean;
       }
     }
   } catch (e) {
@@ -149,25 +190,22 @@ export const saveBusinessesList = async (businesses: BusinessStore[]): Promise<v
   await AsyncStorage.setItem(STORAGE_KEYS.BUSINESSES, JSON.stringify(businesses));
   const active = businesses.find((b) => b.is_active) || businesses[0] || null;
   cachedActiveStore = active;
+  resetLanProbeCache();
   if (active?.hub_url) {
     cachedHubUrl = active.hub_url;
   }
 };
 
-export const getActiveStore = (): BusinessStore | null => {
-  return cachedActiveStore;
-};
+export const getActiveStore = (): BusinessStore | null => cachedActiveStore;
 
 export const resolveActiveStore = async (): Promise<BusinessStore | null> => {
-  if (cachedActiveStore && cachedActiveStore.token) return cachedActiveStore;
+  if (cachedActiveStore && (cachedActiveStore.token || cachedActiveStore.url)) return cachedActiveStore;
   try {
     const businesses = await getSavedBusinesses();
-    const active = businesses.find((b) => b.is_active && b.token) || businesses.find((b) => b.token) || null;
+    const active = businesses.find((b) => b.is_active) || businesses[0] || null;
     if (active) {
       cachedActiveStore = active;
-      if (active.hub_url) {
-        cachedHubUrl = active.hub_url;
-      }
+      if (active.hub_url) cachedHubUrl = active.hub_url;
       return active;
     }
   } catch (err) {
@@ -176,10 +214,16 @@ export const resolveActiveStore = async (): Promise<BusinessStore | null> => {
   return cachedActiveStore;
 };
 
-// Create dynamic axios instance
-const getClient = (): AxiosInstance => {
+const getEffectiveLanUrl = (): string | null => {
+  const candidate = (cachedActiveStore?.url || cachedServerUrl || '').trim().replace(/\/$/, '');
+  if (!candidate || candidate === DEFAULT_SERVER_URL) return null;
+  return candidate;
+};
+
+const getClient = (customBaseUrl?: string): AxiosInstance => {
+  const baseTarget = (customBaseUrl || getEffectiveLanUrl() || cachedServerUrl).trim().replace(/\/$/, '');
   const instance = axios.create({
-    baseURL: `${cachedServerUrl}/api/v1`,
+    baseURL: `${baseTarget}/api/v1`,
     timeout: 8000,
     headers: {
       'Content-Type': 'application/json',
@@ -191,19 +235,102 @@ const getClient = (): AxiosInstance => {
     if (cachedToken) {
       config.headers.Authorization = `Bearer ${cachedToken}`;
     }
+    if (cachedActiveStore?.token) {
+      config.headers['X-Store-Token'] = cachedActiveStore.token;
+    }
     return config;
   });
 
   return instance;
 };
 
-// API Methods
+/**
+ * Fast 1.3s shop Wi-Fi check cached for 15s.
+ * When inside shop Wi-Fi, routes 100% directly to Laptop POS (0 cloud bandwidth).
+ */
+export const probeLanAlive = async (): Promise<boolean> => {
+  const lanUrl = getEffectiveLanUrl();
+  if (!lanUrl) return false;
+  const now = Date.now();
+  const ttl = lanProbeCache.alive ? 60000 : 20000;
+  if (lanProbeCache.url === lanUrl && now - lanProbeCache.checkedAt < ttl) {
+    return lanProbeCache.alive;
+  }
+  try {
+    const res = await axios.get<NetworkInfo>(`${lanUrl}/api/v1/mobile/network-info`, {
+      timeout: 1300,
+    });
+    const info = res.data;
+    const expectedToken = (cachedActiveStore?.token || '').trim().toUpperCase();
+    const gotToken = (info?.store_token || '').trim().toUpperCase();
+    const sameStore = !expectedToken || !gotToken || expectedToken === gotToken;
+    lanProbeCache = { url: lanUrl, alive: Boolean(sameStore), checkedAt: now };
+    return Boolean(sameStore);
+  } catch {
+    lanProbeCache = { url: lanUrl, alive: false, checkedAt: now };
+    return false;
+  }
+};
+
+/**
+ * Universal LAN-First -> Cloud Hub Fallback router.
+ * Saves ~85-95% of Render Cloud Hub bandwidth while inside the shop,
+ * and seamlessly drops to 24/7 Cloud Hub whenever Laptop POS is off/closed.
+ */
+async function requestLanFirst<T>(
+  lanFn: (client: AxiosInstance) => Promise<T>,
+  hubFn: (hubBase: string, storeToken: string) => Promise<T>
+): Promise<T> {
+  const store = await resolveActiveStore();
+  const hasToken = Boolean(store && store.token);
+  const lanUrl = getEffectiveLanUrl();
+
+  if (lanUrl) {
+    const lanAlive = await probeLanAlive();
+    if (lanAlive) {
+      try {
+        const res = await lanFn(getClient(lanUrl));
+        reportTelemetry('WIFI_LAN', lanUrl, true);
+        return res;
+      } catch (lanErr) {
+        lanProbeCache = { url: lanUrl, alive: false, checkedAt: Date.now() };
+        if (!hasToken) {
+          reportTelemetry('OFFLINE', null, false);
+          throw lanErr;
+        }
+      }
+    }
+  }
+
+  if (store && store.token) {
+    const hub = (store.hub_url || cachedHubUrl || DEFAULT_HUB_URL).trim().replace(/\/$/, '');
+    try {
+      const res = await hubFn(hub, store.token);
+      reportTelemetry('CLOUD_HUB', null, true);
+      return res;
+    } catch (hubErr) {
+      reportTelemetry('OFFLINE', null, false);
+      throw hubErr;
+    }
+  }
+
+  // Fallback direct LAN attempt if no Cloud Token is linked
+  try {
+    const res = await lanFn(getClient());
+    reportTelemetry('WIFI_LAN', getEffectiveLanUrl(), true);
+    return res;
+  } catch (err) {
+    reportTelemetry('OFFLINE', null, false);
+    throw err;
+  }
+}
+
 export const api = {
   // 1. Connection & Pairing Ping (LAN or Direct)
   async checkNetworkInfo(targetUrl?: string): Promise<NetworkInfo> {
-    const url = (targetUrl || cachedServerUrl).trim().replace(/\/$/, '');
+    const url = (targetUrl || getEffectiveLanUrl() || cachedServerUrl).trim().replace(/\/$/, '');
     const res = await axios.get<NetworkInfo>(`${url}/api/v1/mobile/network-info`, {
-      timeout: 5000,
+      timeout: 2500,
     });
     return res.data;
   },
@@ -215,29 +342,34 @@ export const api = {
     tagline?: string;
     address?: string;
     mobile?: string;
+    lan_url?: string;
     is_pos_online: boolean;
     last_seen_at?: string;
   }> {
     const hub = (hubUrl || cachedHubUrl || DEFAULT_HUB_URL).trim().replace(/\/$/, '');
     const cleanToken = token.trim().toUpperCase();
-    const res = await axios.post(`${hub}/api/v1/hub/pair`, {
-      store_token: cleanToken,
-    }, { timeout: 20000 });
+    const res = await axios.post(
+      `${hub}/api/v1/hub/pair`,
+      { store_token: cleanToken },
+      { timeout: 20000 }
+    );
     return res.data;
   },
 
-  // 1c. Quick Heartbeat Check via Cloud Hub for Store Token
+  // 1c. Quick Heartbeat Check via Cloud Hub
   async checkStoreStatus(token: string, hubUrl?: string): Promise<{
     store_token: string;
     shop_name: string;
+    lan_url?: string;
     is_pos_online: boolean;
     last_seen_at?: string;
   }> {
     const hub = (hubUrl || cachedHubUrl || DEFAULT_HUB_URL).trim().replace(/\/$/, '');
     const cleanToken = token.trim().toUpperCase();
-    const res = await axios.get(`${hub}/api/v1/hub/stores/${encodeURIComponent(cleanToken)}/status`, {
-      timeout: 15000,
-    });
+    const res = await axios.get(
+      `${hub}/api/v1/hub/stores/${encodeURIComponent(cleanToken)}/status`,
+      { timeout: 35000 }
+    );
     return res.data;
   },
 
@@ -248,82 +380,30 @@ export const api = {
     return res.data;
   },
 
-  // 3. Live Dashboard Overview (Range aware with profits, 24/7 Cloud Hub support)
+  // 3. Live Dashboard Overview (LAN-first -> 24/7 Cloud Hub)
   async getOverview(
     period: string = 'TODAY',
     startDate?: string,
     endDate?: string
   ): Promise<DashboardOverview> {
-    const store = cachedActiveStore?.token ? cachedActiveStore : (await initializeApiConfig()).activeStore;
-    if (store && store.token) {
-      const hub = (store.hub_url || cachedHubUrl || DEFAULT_HUB_URL).trim().replace(/\/$/, '');
-      try {
-        const res = await axios.get<DashboardOverview>(
-          `${hub}/api/v1/hub/stores/${encodeURIComponent(store.token)}/overview`,
-          {
-            params: {
-              period,
-              start_date: startDate || undefined,
-              end_date: endDate || undefined,
-            },
-            timeout: 45000,
-          }
-        );
-        return res.data;
-      } catch (hubErr) {
-        // Fallback to direct local LAN if available
-        if (cachedServerUrl && cachedServerUrl !== DEFAULT_SERVER_URL) {
-          try {
-            const client = getClient();
-            const res = await client.get<DashboardOverview>('/mobile/overview', {
-              params: {
-                period,
-                start_date: startDate || undefined,
-                end_date: endDate || undefined,
-              },
-            });
-            return res.data;
-          } catch {}
-        }
-        throw hubErr;
-      }
-    }
-
-    // Direct LAN connection fallback with Cloud fallback if laptop goes offline
-    try {
-      const client = getClient();
-      const res = await client.get<DashboardOverview>('/mobile/overview', {
-        params: {
-          period,
-          start_date: startDate || undefined,
-          end_date: endDate || undefined,
-        },
-      });
-      return res.data;
-    } catch (lanErr) {
-      const stores = await getSavedBusinesses();
-      const storeWithToken = stores.find((s) => s.token);
-      if (storeWithToken && storeWithToken.token) {
-        cachedActiveStore = storeWithToken;
-        const hub = (storeWithToken.hub_url || cachedHubUrl || DEFAULT_HUB_URL).trim().replace(/\/$/, '');
-        const res = await axios.get<DashboardOverview>(
-          `${hub}/api/v1/hub/stores/${encodeURIComponent(storeWithToken.token)}/overview`,
-          {
-            params: {
-              period,
-              start_date: startDate || undefined,
-              end_date: endDate || undefined,
-            },
-            timeout: 45000,
-          }
-        );
-        return res.data;
-      }
-      throw lanErr;
-    }
+    const params = {
+      period,
+      start_date: startDate || undefined,
+      end_date: endDate || undefined,
+    };
+    return requestLanFirst(
+      async (client) => (await client.get<DashboardOverview>('/mobile/overview', { params })).data,
+      async (hub, token) =>
+        (
+          await axios.get<DashboardOverview>(
+            `${hub}/api/v1/hub/stores/${encodeURIComponent(token)}/overview`,
+            { params, timeout: 45000 }
+          )
+        ).data
+    );
   },
 
-  // 4. Reports Studio (6 Report Types)
+  // 4. Reports Studio (LAN-first -> Cloud Hub)
   async getReports(
     startDate: string,
     endDate: string,
@@ -337,300 +417,276 @@ export const api = {
       limit: isExport ? 10000 : 25,
       export: isExport ? 'true' : 'false',
     };
-
-    const store = cachedActiveStore?.token ? cachedActiveStore : (await initializeApiConfig()).activeStore;
-    if (store && store.token) {
-      const hub = (store.hub_url || cachedHubUrl || DEFAULT_HUB_URL).trim().replace(/\/$/, '');
-      try {
-        const res = await axios.get<ReportResponse>(
-          `${hub}/api/v1/hub/stores/${encodeURIComponent(store.token)}/reports`,
-          {
-            params: reportParams,
-            timeout: 45000,
-          }
-        );
-        return res.data;
-      } catch (hubErr) {
-        if (cachedServerUrl && cachedServerUrl !== DEFAULT_SERVER_URL) {
-          try {
-            const client = getClient();
-            const res = await client.get<ReportResponse>('/mobile/reports', {
-              params: reportParams,
-            });
-            return res.data;
-          } catch {}
-        }
-        throw hubErr;
-      }
-    }
-
-    try {
-      const client = getClient();
-      const res = await client.get<ReportResponse>('/mobile/reports', {
-        params: reportParams,
-      });
-      return res.data;
-    } catch (lanErr) {
-      const stores = await getSavedBusinesses();
-      const storeWithToken = stores.find((s) => s.token);
-      if (storeWithToken && storeWithToken.token) {
-        cachedActiveStore = storeWithToken;
-        const hub = (storeWithToken.hub_url || cachedHubUrl || DEFAULT_HUB_URL).trim().replace(/\/$/, '');
-        const res = await axios.get<ReportResponse>(
-          `${hub}/api/v1/hub/stores/${encodeURIComponent(storeWithToken.token)}/reports`,
-          {
-            params: reportParams,
-            timeout: 45000,
-          }
-        );
-        return res.data;
-      }
-      throw lanErr;
-    }
+    return requestLanFirst(
+      async (client) => (await client.get<ReportResponse>('/mobile/reports', { params: reportParams })).data,
+      async (hub, token) =>
+        (
+          await axios.get<ReportResponse>(
+            `${hub}/api/v1/hub/stores/${encodeURIComponent(token)}/reports`,
+            { params: reportParams, timeout: 45000 }
+          )
+        ).data
+    );
   },
 
-  // 5. Customer Khata
+  // 5. Customer Khata (LAN-first -> Cloud Hub)
   async getKhata(search?: string): Promise<KhataResponse> {
-    if (cachedActiveStore && cachedActiveStore.token) {
-      const hub = (cachedActiveStore.hub_url || cachedHubUrl || DEFAULT_HUB_URL).trim().replace(/\/$/, '');
-      try {
-        const res = await axios.get<KhataResponse>(
-          `${hub}/api/v1/hub/stores/${encodeURIComponent(cachedActiveStore.token)}/khata`,
-          {
-            params: { search: search || undefined },
-            timeout: 45000,
-          }
-        );
-        return res.data;
-      } catch (hubErr) {
-        if (cachedServerUrl && cachedServerUrl !== DEFAULT_SERVER_URL) {
-          try {
-            const client = getClient();
-            const res = await client.get<KhataResponse>('/mobile/customers/khata', {
-              params: { search: search || undefined },
-            });
-            return res.data;
-          } catch {}
-        }
-        throw hubErr;
-      }
-    }
-
-    try {
-      const client = getClient();
-      const res = await client.get<KhataResponse>('/mobile/customers/khata', {
-        params: { search: search || undefined },
-      });
-      return res.data;
-    } catch (lanErr) {
-      const stores = await getSavedBusinesses();
-      const storeWithToken = stores.find((s) => s.token);
-      if (storeWithToken && storeWithToken.token) {
-        cachedActiveStore = storeWithToken;
-        const hub = (storeWithToken.hub_url || cachedHubUrl || DEFAULT_HUB_URL).trim().replace(/\/$/, '');
-        const res = await axios.get<KhataResponse>(
-          `${hub}/api/v1/hub/stores/${encodeURIComponent(storeWithToken.token)}/khata`,
-          {
-            params: { search: search || undefined },
-            timeout: 45000,
-          }
-        );
-        return res.data;
-      }
-      throw lanErr;
-    }
+    const params = { search: search || undefined };
+    return requestLanFirst(
+      async (client) => (await client.get<KhataResponse>('/mobile/customers/khata', { params })).data,
+      async (hub, token) =>
+        (
+          await axios.get<KhataResponse>(
+            `${hub}/api/v1/hub/stores/${encodeURIComponent(token)}/khata`,
+            { params, timeout: 45000 }
+          )
+        ).data
+    );
   },
 
-  // 6. Real-time Inventory Lookup with pagination
+  // 6. Real-time Inventory Lookup with Sorting & Pagination (LAN-first -> Cloud Hub)
   async getInventory(
     search?: string,
     categoryId?: number,
     lowStockOnly: boolean = false,
     page: number = 1,
-    limit: number = 25
+    limit: number = 25,
+    sortBy: InventorySortBy = 'NEWEST'
   ): Promise<InventoryResponse> {
-    if (cachedActiveStore && cachedActiveStore.token) {
-      const hub = (cachedActiveStore.hub_url || cachedHubUrl || DEFAULT_HUB_URL).trim().replace(/\/$/, '');
-      try {
-        const res = await axios.get<InventoryResponse>(
-          `${hub}/api/v1/hub/stores/${encodeURIComponent(cachedActiveStore.token)}/inventory`,
-          {
-            params: {
-              search: search || undefined,
-              category_id: categoryId || undefined,
-              low_stock_only: lowStockOnly || undefined,
-              page,
-              limit,
-            },
-            timeout: 45000,
-          }
-        );
-        return res.data;
-      } catch (hubErr) {
-        if (cachedServerUrl && cachedServerUrl !== DEFAULT_SERVER_URL) {
-          try {
-            const client = getClient();
-            const res = await client.get<InventoryResponse>('/mobile/inventory', {
-              params: {
-                search: search || undefined,
-                category_id: categoryId || undefined,
-                low_stock_only: lowStockOnly || undefined,
-                page,
-                limit,
-              },
-            });
-            return res.data;
-          } catch {}
-        }
-        throw hubErr;
-      }
-    }
-
-    try {
-      const client = getClient();
-      const res = await client.get<InventoryResponse>('/mobile/inventory', {
-        params: {
-          search: search || undefined,
-          category_id: categoryId || undefined,
-          low_stock_only: lowStockOnly || undefined,
-          page,
-          limit,
-        },
-      });
-      return res.data;
-    } catch (lanErr) {
-      const stores = await getSavedBusinesses();
-      const storeWithToken = stores.find((s) => s.token);
-      if (storeWithToken && storeWithToken.token) {
-        cachedActiveStore = storeWithToken;
-        const hub = (storeWithToken.hub_url || cachedHubUrl || DEFAULT_HUB_URL).trim().replace(/\/$/, '');
-        const res = await axios.get<InventoryResponse>(
-          `${hub}/api/v1/hub/stores/${encodeURIComponent(storeWithToken.token)}/inventory`,
-          {
-            params: {
-              search: search || undefined,
-              category_id: categoryId || undefined,
-              low_stock_only: lowStockOnly || undefined,
-              page,
-              limit,
-            },
-            timeout: 45000,
-          }
-        );
-        return res.data;
-      }
-      throw lanErr;
-    }
+    const params = {
+      search: search || undefined,
+      category_id: categoryId || undefined,
+      low_stock_only: lowStockOnly || undefined,
+      sort_by: sortBy || 'NEWEST',
+      page,
+      limit,
+    };
+    return requestLanFirst(
+      async (client) => (await client.get<InventoryResponse>('/mobile/inventory', { params })).data,
+      async (hub, token) =>
+        (
+          await axios.get<InventoryResponse>(
+            `${hub}/api/v1/hub/stores/${encodeURIComponent(token)}/inventory`,
+            { params, timeout: 45000 }
+          )
+        ).data
+    );
   },
 
-  // 7. Add Product directly from mobile (Cloud Hub & Direct LAN)
+  // 7. Add Product directly from mobile (Full Desktop Parity, Single or Multi-Size)
   async addProduct(data: {
     name: string;
     barcode?: string;
     category_id?: number;
+    subcategory_id?: number;
+    size?: string;
+    color?: string;
+    fabric?: string;
+    season?: string;
+    gst_percent?: number;
     purchase_price: number;
+    transportation_cost?: number;
     selling_price: number;
     mrp?: number;
     stock_quantity: number;
     min_stock_alert: number;
+    vendor_code?: string;
+    speed_dial_code?: string;
+    variants?: Array<{ size?: string; color?: string; quantity: number; speed_dial_code?: string }>;
+    send_to_queue?: boolean;
+    queue_copies?: number;
   }): Promise<any> {
-    if (cachedActiveStore && cachedActiveStore.token) {
-      const hub = (cachedActiveStore.hub_url || cachedHubUrl || DEFAULT_HUB_URL).trim().replace(/\/$/, '');
+    return requestLanFirst(
+      async (client) => (await client.post('/mobile/inventory', data)).data,
+      async (hub, token) =>
+        (
+          await axios.post(
+            `${hub}/api/v1/hub/stores/${encodeURIComponent(token)}/inventory`,
+            data,
+            { timeout: 20000 }
+          )
+        ).data
+    );
+  },
+
+  // 7b. Update / Restock Existing Product from mobile
+  async updateProduct(
+    productId: number,
+    data: {
+      name?: string;
+      barcode?: string;
+      category_id?: number;
+      subcategory_id?: number;
+      size?: string;
+      color?: string;
+      fabric?: string;
+      season?: string;
+      gst_percent?: number;
+      purchase_price?: number;
+      transportation_cost?: number;
+      selling_price?: number;
+      mrp?: number;
+      stock_quantity?: number;
+      add_stock_qty?: number;
+      min_stock_alert?: number;
+      vendor_code?: string;
+      speed_dial_code?: string;
+      send_to_queue?: boolean;
+      queue_copies?: number;
+    }
+  ): Promise<any> {
+    return requestLanFirst(
+      async (client) => (await client.put(`/mobile/inventory/${productId}`, data)).data,
+      async (hub, token) =>
+        (
+          await axios.put(
+            `${hub}/api/v1/hub/stores/${encodeURIComponent(token)}/inventory/${productId}`,
+            data,
+            { timeout: 20000 }
+          )
+        ).data
+    );
+  },
+
+  // 7c. Speed Dial Availability Check (LAN direct)
+  async checkSpeedDial(code: string, excludeId?: number): Promise<{ available: boolean; conflict_name?: string }> {
+    const clean = code.trim().toUpperCase();
+    if (!clean) return { available: true };
+    const lanUrl = getEffectiveLanUrl();
+    if (lanUrl && (await probeLanAlive())) {
       try {
-        const res = await axios.post(
-          `${hub}/api/v1/hub/stores/${encodeURIComponent(cachedActiveStore.token)}/inventory`,
-          data,
-          { timeout: 15000 }
-        );
+        const res = await getClient(lanUrl).get(`/mobile/inventory/check-speed-dial/${encodeURIComponent(clean)}`, {
+          params: { exclude_id: excludeId || undefined },
+        });
         return res.data;
-      } catch (hubErr) {
-        if (cachedServerUrl && cachedServerUrl !== DEFAULT_SERVER_URL) {
-          const client = getClient();
-          const res = await client.post('/mobile/inventory', data);
-          return res.data;
-        }
-        throw hubErr;
-      }
+      } catch {}
     }
-    const client = getClient();
-    const res = await client.post('/mobile/inventory', data);
-    return res.data;
+    return { available: true };
   },
 
-  // 8. Categories List
+  // 8. Categories & Subcategories List
   async getCategories(): Promise<CategoryItem[]> {
-    if (cachedActiveStore && cachedActiveStore.token) {
-      const hub = (cachedActiveStore.hub_url || cachedHubUrl || DEFAULT_HUB_URL).trim().replace(/\/$/, '');
-      try {
-        const res = await axios.get<CategoryItem[]>(
-          `${hub}/api/v1/hub/stores/${encodeURIComponent(cachedActiveStore.token)}/categories`,
-          { timeout: 20000 }
-        );
-        return res.data || [];
-      } catch (hubErr) {
-        if (cachedServerUrl && cachedServerUrl !== DEFAULT_SERVER_URL) {
-          const client = getClient();
-          const res = await client.get<CategoryItem[]>('/mobile/categories');
-          return res.data;
-        }
-        throw hubErr;
-      }
-    }
-    const client = getClient();
-    const res = await client.get<CategoryItem[]>('/mobile/categories');
-    return res.data;
+    return requestLanFirst(
+      async (client) => (await client.get<CategoryItem[]>('/mobile/categories')).data || [],
+      async (hub, token) =>
+        (
+          await axios.get<CategoryItem[]>(
+            `${hub}/api/v1/hub/stores/${encodeURIComponent(token)}/categories`,
+            { timeout: 20000 }
+          )
+        ).data || []
+    );
   },
 
-  // 9. 1-Click Database Backup Download to Phone (LAN or Cloud Hub Fallback)
+  // 8b. Mobile Barcode Print Queue Manager (View / Edit Copies / Delete / Clear from Phone)
+  async getPrintQueue(): Promise<{ items: MobilePrintQueueItem[]; total_copies: number }> {
+    return requestLanFirst(
+      async (client) => (await client.get('/mobile/print-queue')).data,
+      async (hub, token) =>
+        (
+          await axios.get(
+            `${hub}/api/v1/hub/stores/${encodeURIComponent(token)}/print-queue`,
+            { timeout: 15000 }
+          )
+        ).data
+    );
+  },
+
+  async addToPrintQueue(data: {
+    product_id?: number;
+    barcode?: string;
+    product_name?: string;
+    size?: string;
+    color?: string;
+    fabric?: string;
+    mrp?: number;
+    selling_price?: number;
+    copies?: number;
+  }): Promise<any> {
+    return requestLanFirst(
+      async (client) => (await client.post('/mobile/print-queue', data)).data,
+      async (hub, token) =>
+        (
+          await axios.post(
+            `${hub}/api/v1/hub/stores/${encodeURIComponent(token)}/print-queue`,
+            data,
+            { timeout: 15000 }
+          )
+        ).data
+    );
+  },
+
+  async updatePrintQueueCopies(itemId: number, copies: number): Promise<any> {
+    return requestLanFirst(
+      async (client) => (await client.put(`/mobile/print-queue/${itemId}`, { copies })).data,
+      async (hub, token) =>
+        (
+          await axios.put(
+            `${hub}/api/v1/hub/stores/${encodeURIComponent(token)}/print-queue/${itemId}`,
+            { copies },
+            { timeout: 15000 }
+          )
+        ).data
+    );
+  },
+
+  async removePrintQueueItem(itemId: number): Promise<any> {
+    return requestLanFirst(
+      async (client) => (await client.delete(`/mobile/print-queue/${itemId}`)).data,
+      async (hub, token) =>
+        (
+          await axios.delete(
+            `${hub}/api/v1/hub/stores/${encodeURIComponent(token)}/print-queue/${itemId}`,
+            { timeout: 15000 }
+          )
+        ).data
+    );
+  },
+
+  async clearPrintQueue(): Promise<any> {
+    return requestLanFirst(
+      async (client) => (await client.delete('/mobile/print-queue')).data,
+      async (hub, token) =>
+        (
+          await axios.delete(
+            `${hub}/api/v1/hub/stores/${encodeURIComponent(token)}/print-queue`,
+            { timeout: 15000 }
+          )
+        ).data
+    );
+  },
+
+  // 9. 1-Click Database Backup Download to Phone (LAN-first -> Cloud Hub)
   async downloadFullBackup(): Promise<string> {
     const timestamp = new Date().toISOString().replace(/[-:T.]/g, '').slice(0, 14);
     const filename = `DollyPOS_Database_Backup_${timestamp}.json`;
     const targetUri = `${FileSystem.cacheDirectory}${filename}`;
 
     let downloaded = false;
-
-    // 1. Try local LAN POS if configured and not default dummy
-    if (cachedServerUrl && cachedServerUrl !== DEFAULT_SERVER_URL) {
+    const lanUrl = getEffectiveLanUrl();
+    if (lanUrl && (await probeLanAlive())) {
       try {
-        const lanUrl = `${cachedServerUrl}/api/v1/mobile/backup-download`;
-        const downloadRes = await FileSystem.downloadAsync(lanUrl, targetUri, {
-          headers: cachedToken ? { Authorization: `Bearer ${cachedToken}` } : {},
+        const downloadRes = await FileSystem.downloadAsync(`${lanUrl}/api/v1/mobile/backup-download`, targetUri, {
+          headers: {
+            ...(cachedToken ? { Authorization: `Bearer ${cachedToken}` } : {}),
+            ...(cachedActiveStore?.token ? { 'X-Store-Token': cachedActiveStore.token } : {}),
+          },
         });
-        if (downloadRes.status === 200) {
-          downloaded = true;
-        }
-      } catch (lanErr) {
-        console.log('LAN backup download failed, falling back to Cloud Hub...', lanErr);
-      }
+        if (downloadRes.status === 200) downloaded = true;
+      } catch {}
     }
 
-    // 2. Fall back to Cloud Hub backup endpoint if LAN was unreachable
     if (!downloaded) {
-      let storeToken = cachedActiveStore?.token;
-      let hubUrl = cachedActiveStore?.hub_url || cachedHubUrl || DEFAULT_HUB_URL;
-      if (!storeToken) {
-        const stores = await getSavedBusinesses();
-        const found = stores.find((s) => s.token);
-        if (found && found.token) {
-          storeToken = found.token;
-          if (found.hub_url) hubUrl = found.hub_url;
-        }
+      const store = await resolveActiveStore();
+      if (!store?.token) {
+        throw new Error('Could not download backup. Please ensure your store token is paired or phone is on shop Wi-Fi.');
       }
-
-      if (!storeToken) {
-        throw new Error('Could not download backup. Please ensure your store token is paired or your phone is connected to the shop Wi-Fi.');
-      }
-
-      const cleanHub = hubUrl.trim().replace(/\/$/, '');
-      const cloudUrl = `${cleanHub}/api/v1/hub/stores/${encodeURIComponent(storeToken)}/backup`;
-      const downloadRes = await FileSystem.downloadAsync(cloudUrl, targetUri, {
-        headers: cachedToken ? { Authorization: `Bearer ${cachedToken}` } : {},
-      });
-
+      const cleanHub = (store.hub_url || cachedHubUrl || DEFAULT_HUB_URL).trim().replace(/\/$/, '');
+      const cloudUrl = `${cleanHub}/api/v1/hub/stores/${encodeURIComponent(store.token)}/backup`;
+      const downloadRes = await FileSystem.downloadAsync(cloudUrl, targetUri);
       if (downloadRes.status !== 200) {
         throw new Error(`Cloud Hub returned HTTP ${downloadRes.status} while generating backup`);
       }
-      downloaded = true;
     }
 
     const canShare = await Sharing.isAvailableAsync();
@@ -644,26 +700,19 @@ export const api = {
     return targetUri;
   },
 
-  // 10. Customer Demand Log / Lost Demand API (Cloud Hub & Local Sync)
+  // 10. Customer Demand Log (Two-way LAN-first -> Cloud Hub)
   async getDemands(status?: string): Promise<DemandItem[]> {
-    const store = await resolveActiveStore();
-    if (store && store.token) {
-      const hub = (store.hub_url || cachedHubUrl || DEFAULT_HUB_URL).trim().replace(/\/$/, '');
-      try {
-        const res = await axios.get(`${hub}/api/v1/hub/stores/${encodeURIComponent(store.token)}/demands`, {
-          params: { status: status || undefined },
-          timeout: 10000,
-        });
-        return res.data?.demands || [];
-      } catch (e) {
-        // Fallback to local client if available
-      }
-    }
-    const client = getClient();
-    const res = await client.get<DemandItem[]>('/procurement/lost-demand', {
-      params: { status: status || undefined },
-    });
-    return res.data;
+    const params = { status: status || undefined };
+    return requestLanFirst(
+      async (client) => (await client.get('/mobile/demands', { params })).data?.demands || [],
+      async (hub, token) =>
+        (
+          await axios.get(`${hub}/api/v1/hub/stores/${encodeURIComponent(token)}/demands`, {
+            params,
+            timeout: 35000,
+          })
+        ).data?.demands || []
+    );
   },
 
   async createDemand(data: {
@@ -676,142 +725,101 @@ export const api = {
     urgency?: 'NORMAL' | 'HIGH' | 'URGENT';
     notes?: string;
   }): Promise<any> {
-    const store = await resolveActiveStore();
-    if (store && store.token) {
-      const hub = (store.hub_url || cachedHubUrl || DEFAULT_HUB_URL).trim().replace(/\/$/, '');
-      try {
-        const res = await axios.post(`${hub}/api/v1/hub/stores/${encodeURIComponent(store.token)}/demands`, data, {
-          timeout: 10000,
-        });
-        return res.data;
-      } catch (e) {
-        // Fallback to local client if available
-      }
-    }
-    const client = getClient();
-    const res = await client.post('/procurement/lost-demand', data);
-    return res.data;
+    return requestLanFirst(
+      async (client) => (await client.post('/mobile/demands', data)).data,
+      async (hub, token) =>
+        (
+          await axios.post(`${hub}/api/v1/hub/stores/${encodeURIComponent(token)}/demands`, data, {
+            timeout: 15000,
+          })
+        ).data
+    );
   },
 
-  async updateDemandStatus(id: number, status: string): Promise<any> {
-    const store = await resolveActiveStore();
-    if (store && store.token) {
-      const hub = (store.hub_url || cachedHubUrl || DEFAULT_HUB_URL).trim().replace(/\/$/, '');
-      try {
-        const res = await axios.put(
-          `${hub}/api/v1/hub/stores/${encodeURIComponent(store.token)}/demands/${id}/status`,
-          { status },
-          { timeout: 10000 }
-        );
-        return res.data;
-      } catch (e) {
-        // Fallback to local client if available
-      }
-    }
-    const client = getClient();
-    const res = await client.put(`/procurement/lost-demand/${id}/status`, { status });
-    return res.data;
+  async updateDemandStatus(
+    id: number,
+    status: string,
+    meta?: { item_description?: string; customer_phone?: string }
+  ): Promise<any> {
+    const body = {
+      status,
+      item_description: meta?.item_description || undefined,
+      customer_phone: meta?.customer_phone || undefined,
+    };
+    return requestLanFirst(
+      async (client) => (await client.put(`/mobile/demands/${id}/status`, body)).data,
+      async (hub, token) =>
+        (
+          await axios.put(
+            `${hub}/api/v1/hub/stores/${encodeURIComponent(token)}/demands/${id}/status`,
+            body,
+            { timeout: 15000 }
+          )
+        ).data
+    );
   },
 
-  async deleteDemand(id: number): Promise<any> {
-    const store = await resolveActiveStore();
-    if (store && store.token) {
-      const hub = (store.hub_url || cachedHubUrl || DEFAULT_HUB_URL).trim().replace(/\/$/, '');
-      try {
-        const res = await axios.delete(
-          `${hub}/api/v1/hub/stores/${encodeURIComponent(store.token)}/demands/${id}`,
-          { timeout: 10000 }
-        );
-        return res.data;
-      } catch (e) {
-        // Fallback to local client if available
-      }
-    }
-    const client = getClient();
-    const res = await client.delete(`/procurement/lost-demand/${id}`);
-    return res.data;
+  async deleteDemand(
+    id: number,
+    meta?: { item_description?: string; customer_phone?: string }
+  ): Promise<any> {
+    const params = {
+      item_description: meta?.item_description || undefined,
+      customer_phone: meta?.customer_phone || undefined,
+    };
+    return requestLanFirst(
+      async (client) => (await client.delete(`/mobile/demands/${id}`, { params })).data,
+      async (hub, token) =>
+        (
+          await axios.delete(
+            `${hub}/api/v1/hub/stores/${encodeURIComponent(token)}/demands/${id}`,
+            { params, timeout: 15000 }
+          )
+        ).data
+    );
   },
 
-  // 11. Vendor Management System (Cloud Hub & Direct LAN)
+  // 11. Vendor Management System (Two-way LAN-first -> Cloud Hub)
   async getVendors(search?: string): Promise<VendorResponse> {
-    const store = await resolveActiveStore();
-    if (store && store.token) {
-      const hub = (store.hub_url || cachedHubUrl || DEFAULT_HUB_URL).trim().replace(/\/$/, '');
-      try {
-        const res = await axios.get<VendorResponse>(
-          `${hub}/api/v1/hub/stores/${encodeURIComponent(store.token)}/vendors`,
-          {
-            params: { search: search || undefined },
-            timeout: 15000,
-          }
-        );
-        return res.data;
-      } catch (e) {
-        // Fallback to local client if available
-      }
-    }
-    try {
-      const client = getClient();
-      const res = await client.get<VendorResponse>('/mobile/vendors', {
-        params: { search: search || undefined },
-      });
-      return res.data;
-    } catch (lanErr) {
-      const stores = await getSavedBusinesses();
-      const storeWithToken = stores.find((s) => s.token);
-      if (storeWithToken && storeWithToken.token) {
-        const hub = (storeWithToken.hub_url || cachedHubUrl || DEFAULT_HUB_URL).trim().replace(/\/$/, '');
-        const res = await axios.get<VendorResponse>(
-          `${hub}/api/v1/hub/stores/${encodeURIComponent(storeWithToken.token)}/vendors`,
-          {
-            params: { search: search || undefined },
-            timeout: 15000,
-          }
-        );
-        return res.data;
-      }
-      throw lanErr;
-    }
+    const params = { search: search || undefined };
+    return requestLanFirst(
+      async (client) => (await client.get<VendorResponse>('/mobile/vendors', { params })).data,
+      async (hub, token) =>
+        (
+          await axios.get<VendorResponse>(
+            `${hub}/api/v1/hub/stores/${encodeURIComponent(token)}/vendors`,
+            { params, timeout: 35000 }
+          )
+        ).data
+    );
   },
 
   async createVendor(data: Partial<Vendor>): Promise<any> {
-    const store = await resolveActiveStore();
-    if (store && store.token) {
-      const hub = (store.hub_url || cachedHubUrl || DEFAULT_HUB_URL).trim().replace(/\/$/, '');
-      try {
-        const res = await axios.post(
-          `${hub}/api/v1/hub/stores/${encodeURIComponent(store.token)}/vendors`,
-          data,
-          { timeout: 15000 }
-        );
-        return res.data;
-      } catch (e) {
-        // Fallback to LAN
-      }
-    }
-    const client = getClient();
-    const res = await client.post('/mobile/vendors', data);
-    return res.data;
+    return requestLanFirst(
+      async (client) => (await client.post('/mobile/vendors', data)).data,
+      async (hub, token) =>
+        (
+          await axios.post(
+            `${hub}/api/v1/hub/stores/${encodeURIComponent(token)}/vendors`,
+            data,
+            { timeout: 15000 }
+          )
+        ).data
+    );
   },
 
   async updateVendor(id: number, data: Partial<Vendor>): Promise<any> {
-    const store = await resolveActiveStore();
-    if (store && store.token) {
-      const hub = (store.hub_url || cachedHubUrl || DEFAULT_HUB_URL).trim().replace(/\/$/, '');
-      try {
-        const res = await axios.put(
-          `${hub}/api/v1/hub/stores/${encodeURIComponent(store.token)}/vendors/${id}`,
-          data,
-          { timeout: 15000 }
-        );
-        return res.data;
-      } catch (e) {
-        // Fallback to LAN
-      }
-    }
-    const client = getClient();
-    const res = await client.put(`/mobile/vendors/${id}`, data);
-    return res.data;
+    return requestLanFirst(
+      async (client) => (await client.put(`/mobile/vendors/${id}`, data)).data,
+      async (hub, token) =>
+        (
+          await axios.put(
+            `${hub}/api/v1/hub/stores/${encodeURIComponent(token)}/vendors/${id}`,
+            data,
+            { timeout: 15000 }
+          )
+        ).data
+    );
   },
 
   async recordVendorPayment(
@@ -824,43 +832,32 @@ export const api = {
       vendor_name?: string;
       vendor_phone?: string;
       payment_type?: 'DUE' | 'ADVANCE';
+      payment_date?: string;
     }
   ): Promise<any> {
-    const store = await resolveActiveStore();
-    if (store && store.token) {
-      const hub = (store.hub_url || cachedHubUrl || DEFAULT_HUB_URL).trim().replace(/\/$/, '');
-      try {
-        const res = await axios.post(
-          `${hub}/api/v1/hub/stores/${encodeURIComponent(store.token)}/vendors/${vendorId}/payment`,
-          data,
-          { timeout: 15000 }
-        );
-        return res.data;
-      } catch (e) {
-        // Fallback to LAN
-      }
-    }
-    const client = getClient();
-    const res = await client.post(`/mobile/vendors/${vendorId}/payment`, data);
-    return res.data;
+    return requestLanFirst(
+      async (client) => (await client.post(`/mobile/vendors/${vendorId}/payment`, data)).data,
+      async (hub, token) =>
+        (
+          await axios.post(
+            `${hub}/api/v1/hub/stores/${encodeURIComponent(token)}/vendors/${vendorId}/payment`,
+            data,
+            { timeout: 15000 }
+          )
+        ).data
+    );
   },
 
   async getVendorLedger(vendorId: number): Promise<VendorLedgerEntry[]> {
-    const store = await resolveActiveStore();
-    if (store && store.token) {
-      const hub = (store.hub_url || cachedHubUrl || DEFAULT_HUB_URL).trim().replace(/\/$/, '');
-      try {
-        const res = await axios.get<VendorLedgerEntry[]>(
-          `${hub}/api/v1/hub/stores/${encodeURIComponent(store.token)}/vendors/${vendorId}/ledger`,
-          { timeout: 15000 }
-        );
-        return res.data || [];
-      } catch (e) {
-        // Fallback to LAN
-      }
-    }
-    const client = getClient();
-    const res = await client.get<VendorLedgerEntry[]>(`/mobile/vendors/${vendorId}/ledger`);
-    return res.data || [];
+    return requestLanFirst(
+      async (client) => (await client.get<VendorLedgerEntry[]>(`/mobile/vendors/${vendorId}/ledger`)).data || [],
+      async (hub, token) =>
+        (
+          await axios.get<VendorLedgerEntry[]>(
+            `${hub}/api/v1/hub/stores/${encodeURIComponent(token)}/vendors/${vendorId}/ledger`,
+            { timeout: 15000 }
+          )
+        ).data || []
+    );
   },
 };

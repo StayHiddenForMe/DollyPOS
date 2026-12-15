@@ -1,6 +1,5 @@
 import React, { useState } from 'react';
 import {
-  Modal,
   View,
   Text,
   TouchableOpacity,
@@ -21,6 +20,7 @@ import {
   WifiOff,
   Sparkles,
 } from 'lucide-react-native';
+import { ResponsiveModalShell } from './ResponsiveModalShell';
 import { useConnection } from '../context/ConnectionContext';
 import { useTheme } from '../context/ThemeContext';
 import { BusinessStore } from '../types';
@@ -91,9 +91,12 @@ export const StoreSwitcherModal: React.FC<StoreSwitcherModalProps> = ({ visible,
   };
 
   return (
-    <Modal visible={visible} transparent animationType="slide" onRequestClose={onClose}>
-      <View style={styles.overlay}>
-        <View style={[styles.modalCard, { backgroundColor: isDark ? '#1E293B' : '#FFFFFF' }]}>
+    <ResponsiveModalShell
+      visible={visible}
+      onClose={onClose}
+      cardStyle={{ backgroundColor: isDark ? '#1E293B' : '#FFFFFF', padding: 20 }}
+    >
+      <ScrollView keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false}>
           {/* Header */}
           <View style={styles.headerRow}>
             <View style={styles.titleContainer}>
@@ -233,6 +236,7 @@ export const StoreSwitcherModal: React.FC<StoreSwitcherModalProps> = ({ visible,
                 ]}
                 placeholder="Store Token: e.g. DLY-STR2-8A4F"
                 placeholderTextColor={isDark ? '#64748B' : '#94A3B8'}
+                underlineColorAndroid="transparent"
                 value={newTokenInput}
                 onChangeText={(t) => {
                   setNewTokenInput(t.toUpperCase());
@@ -255,6 +259,7 @@ export const StoreSwitcherModal: React.FC<StoreSwitcherModalProps> = ({ visible,
                 ]}
                 placeholder="Cloud Hub URL (optional, defaults to hub)"
                 placeholderTextColor={isDark ? '#64748B' : '#94A3B8'}
+                underlineColorAndroid="transparent"
                 value={newHubInput}
                 onChangeText={setNewHubInput}
                 autoCapitalize="none"
@@ -303,9 +308,8 @@ export const StoreSwitcherModal: React.FC<StoreSwitcherModalProps> = ({ visible,
               <Text style={styles.openAddBtnText}>Add Another Store</Text>
             </TouchableOpacity>
           )}
-        </View>
-      </View>
-    </Modal>
+      </ScrollView>
+    </ResponsiveModalShell>
   );
 };
 

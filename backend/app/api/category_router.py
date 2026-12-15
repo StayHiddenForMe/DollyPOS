@@ -14,8 +14,11 @@ router = APIRouter(prefix="/categories", tags=["Categories & Subcategories"])
 
 @router.get("", response_model=List[CategoryOut])
 def get_all_categories(db: Session = Depends(get_db)):
-    """Fetches all product categories with their subcategories."""
+    """Fetches all product categories with their subcategories in stable order."""
     categories = db.query(Category).options(joinedload(Category.subcategories)).order_by(Category.id).all()
+    for cat in categories:
+        if cat.subcategories:
+            cat.subcategories.sort(key=lambda sc: sc.id)
     return categories
 
 @router.post("", response_model=CategoryOut)

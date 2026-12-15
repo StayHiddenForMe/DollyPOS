@@ -109,6 +109,7 @@ export const LoginScreen: React.FC = () => {
 
     let token = data.trim();
     let hubUrl = hubUrlInput;
+    let lanUrl: string | undefined = undefined;
 
     try {
       const parsed = JSON.parse(data);
@@ -118,6 +119,10 @@ export const LoginScreen: React.FC = () => {
       if (parsed.hub_url) {
         hubUrl = parsed.hub_url;
         setHubUrlInput(hubUrl);
+      }
+      if (parsed.lan_url) {
+        lanUrl = String(parsed.lan_url).trim();
+        setLocalIpInput(lanUrl);
       }
     } catch {
       if (token.startsWith('http')) {
@@ -136,7 +141,7 @@ export const LoginScreen: React.FC = () => {
 
     setIsVerifyingToken(true);
     const cleanHub = hubUrl.trim().replace(/\/$/, '') || DEFAULT_HUB_URL;
-    const result = await addStoreByToken(cleanToken, cleanHub);
+    const result = await addStoreByToken(cleanToken, cleanHub, lanUrl);
     setIsVerifyingToken(false);
 
     if (result.success && result.store) {

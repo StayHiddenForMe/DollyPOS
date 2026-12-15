@@ -4,6 +4,7 @@
     "slug": "dolly-pos-companion",
     "version": "1.0.3",
     "orientation": "portrait",
+    "backgroundColor": "#0f172a",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "automatic",
     "splash": {
@@ -16,6 +17,8 @@
     "android": {
       "package": "com.dollytoys.poscompanion",
       "versionCode": 4,
+      "backgroundColor": "#0f172a",
+      "softwareKeyboardLayoutMode": "pan",
       "adaptiveIcon": {
         "backgroundColor": "#db2777",
         "foregroundImage": "./assets/android-icon-foreground.png"
@@ -33,7 +36,8 @@
       "favicon": "./assets/favicon.png"
     },
     "plugins": [
-      "expo-sharing"
+      "expo-sharing",
+      "expo-status-bar"
     ],
     "extra": {
       "eas": {

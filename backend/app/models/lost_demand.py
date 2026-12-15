@@ -27,6 +27,7 @@ class LostDemand(Base):
     urgency = Column(SQLEnum(LostDemandUrgency), default=LostDemandUrgency.NORMAL, nullable=False)
     status = Column(SQLEnum(LostDemandStatus), default=LostDemandStatus.PENDING_PROCUREMENT, nullable=False)
     notes = Column(Text, nullable=True)
+    source = Column(String(20), default="DESKTOP", nullable=False)
     created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
 
 class ProcurementNote(Base):

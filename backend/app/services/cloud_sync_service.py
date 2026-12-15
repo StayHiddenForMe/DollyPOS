@@ -1,19 +1,24 @@
 import os
 import time
+import json
+import hashlib
 import threading
 import requests
 from datetime import datetime, date, timedelta
 from typing import Optional, Dict, Any, List
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, joinedload
 from sqlalchemy import func, desc, text, or_, and_
 
 from app.models.settings import StoreSettings
 from app.models.invoice import Invoice, InvoiceItem, Payment, PaymentMode
 from app.models.product import Product
-from app.models.category import Category
+from app.models.product_price_history import ProductPriceHistory
+from app.models.category import Category, Subcategory
 from app.models.expense import Expense
 from app.models.customer import Customer
 from app.models.lost_demand import LostDemand, LostDemandStatus, LostDemandUrgency
+from app.models.mobile_print_queue import MobilePrintQueueItem
+from app.services.inventory_ledger_service import inventory_ledger_service
 
 IST_OFFSET = timedelta(hours=5, minutes=30)
 
@@ -239,36 +244,62 @@ class CloudSyncService:
 
     @staticmethod
     def build_inventory_payload(db: Session) -> Dict[str, Any]:
-        """Builds lightweight inventory catalog for cloud replication."""
+        """Builds lightweight inventory catalog with attributes/shortcodes for cloud replication."""
         cats = db.query(Category.id, Category.name).all()
         cat_map = {c.id: c.name for c in cats}
+        subs = db.query(Subcategory.id, Subcategory.name).all()
+        sub_map = {s.id: s.name for s in subs}
 
         prods = db.query(
             Product.id,
             Product.name,
             Product.barcode,
             Product.category_id,
+            Product.subcategory_id,
+            Product.size,
+            Product.color,
+            Product.fabric,
+            Product.season,
+            Product.gst_percent,
+            Product.transportation_cost,
+            Product.vendor_code,
+            Product.is_speed_dial,
+            Product.speed_dial_code,
             Product.stock_quantity,
             Product.selling_price,
             Product.mrp,
             Product.purchase_price,
-            Product.min_stock_alert
-        ).filter(Product.is_active == True).order_by(Product.name.asc()).all()
+            Product.min_stock_alert,
+            Product.created_at
+        ).filter(Product.is_active == True).order_by(Product.id.desc()).all()
 
         items = []
         for p in prods:
+            eff_min = p.min_stock_alert if p.min_stock_alert is not None else 3
             items.append({
                 "id": p.id,
                 "name": p.name,
                 "barcode": p.barcode or "—",
                 "category": cat_map.get(p.category_id, "General"),
                 "category_id": p.category_id,
+                "subcategory_id": p.subcategory_id,
+                "subcategory_name": sub_map.get(p.subcategory_id) if p.subcategory_id else None,
+                "size": p.size,
+                "color": p.color,
+                "fabric": p.fabric,
+                "season": p.season,
+                "gst_percent": round(float(p.gst_percent or 0.0), 2),
+                "transportation_cost": round(float(p.transportation_cost or 0.0), 2),
+                "vendor_code": p.vendor_code,
+                "is_speed_dial": bool(p.is_speed_dial),
+                "speed_dial_code": p.speed_dial_code,
                 "current_stock": p.stock_quantity or 0,
                 "selling_price": round(float(p.selling_price or 0.0), 2),
                 "mrp": round(float(p.mrp or p.selling_price or 0.0), 2),
                 "purchase_price": round(float(p.purchase_price or 0.0), 2),
-                "min_stock": p.min_stock_alert if p.min_stock_alert is not None else 3,
-                "is_low_stock": (p.min_stock_alert if p.min_stock_alert is not None else 3) >= 0 and (p.stock_quantity or 0) <= (p.min_stock_alert if p.min_stock_alert is not None else 3)
+                "min_stock": eff_min,
+                "is_low_stock": eff_min >= 0 and (p.stock_quantity or 0) <= eff_min,
+                "created_at": p.created_at.isoformat() if p.created_at else None
             })
 
         return {
@@ -562,9 +593,19 @@ class CloudSyncService:
 
     @staticmethod
     def build_categories_payload(db: Session) -> List[Dict[str, Any]]:
-        """Returns categories for remote product creation dropdown."""
-        cats = db.query(Category).order_by(Category.name.asc()).all()
-        return [{"id": c.id, "name": c.name} for c in cats]
+        """Returns categories & nested subcategories for remote product creation."""
+        cats = db.query(Category).options(joinedload(Category.subcategories)).order_by(Category.name.asc()).all()
+        return [
+            {
+                "id": c.id,
+                "name": c.name,
+                "subcategories": sorted(
+                    [{"id": s.id, "name": s.name} for s in (c.subcategories or [])],
+                    key=lambda x: x["name"].lower()
+                )
+            }
+            for c in cats
+        ]
 
     @staticmethod
     def build_demands_payload(db: Session) -> List[Dict[str, Any]]:
@@ -574,6 +615,9 @@ class CloudSyncService:
             logs = db.query(LostDemand).order_by(LostDemand.created_at.desc()).limit(200).all()
             result = []
             for d in logs:
+                raw_notes = (d.notes or "").replace("Logged remotely from Dolly POS Mobile App", "").strip()
+                src = getattr(d, "source", None) or ("MOBILE" if (d.notes and "Mobile App" in d.notes) else "DESKTOP")
+                ist_dt = (d.created_at + IST_OFFSET) if d.created_at else None
                 result.append({
                     "id": d.id,
                     "item_description": d.item_description,
@@ -585,8 +629,9 @@ class CloudSyncService:
                     "request_count": d.request_count,
                     "urgency": str(d.urgency.value if hasattr(d.urgency, "value") else d.urgency),
                     "status": str(d.status.value if hasattr(d.status, "value") else d.status),
-                    "notes": d.notes,
-                    "created_at": d.created_at.isoformat() if d.created_at else None
+                    "notes": raw_notes or None,
+                    "source": src,
+                    "created_at": ist_dt.strftime("%d %b, %I:%M %p") if ist_dt else None
                 })
             return result
         except Exception:
@@ -627,7 +672,7 @@ class CloudSyncService:
             return []
 
     @classmethod
-    def sync_to_cloud(cls, db: Session, force: bool = False) -> Dict[str, Any]:
+    def sync_to_cloud(cls, db: Session, force: bool = False, _retrying_full: bool = False) -> Dict[str, Any]:
         """
         Executes a background push to Cloud Hub.
         Segregated by store_token. Never crashes or blocks local billing.
@@ -650,16 +695,23 @@ class CloudSyncService:
             }
 
         try:
-            # Build full data payload
-            snapshots = cls.build_all_snapshots(db)
-            inventory = cls.build_inventory_payload(db)
-            khata = cls.build_khata_payload(db)
-            reports = cls.build_reports_payload(db)
-            categories = cls.build_categories_payload(db)
-            demands = cls.build_demands_payload(db)
-            vendors = cls.build_vendors_payload(db)
-
-            payload = {
+            # Build sections & delta-hash against last successful push to minimize cloud bandwidth
+            sections = {
+                "snapshots": cls.build_all_snapshots(db),
+                "inventory": cls.build_inventory_payload(db),
+                "khata": cls.build_khata_payload(db),
+                "reports": cls.build_reports_payload(db),
+                "categories": cls.build_categories_payload(db),
+                "demands": cls.build_demands_payload(db),
+                "vendors": cls.build_vendors_payload(db),
+            }
+            prev_hashes = getattr(cls, "_SECTION_HASHES", {}).get(store_token, {})
+            new_hashes = {}
+            from app.config import settings
+            from app.api.mobile_router import get_laptop_local_ip
+            _lan_port = int(os.environ.get("PORT", settings.PORT))
+            _lan_url = f"http://{get_laptop_local_ip()}:{_lan_port}"
+            payload: Dict[str, Any] = {
                 "store_id": getattr(st, "store_id", "default"),
                 "store_token": store_token,
                 "store_secret": store_secret,
@@ -668,16 +720,16 @@ class CloudSyncService:
                 "mobile": st.mobile,
                 "address": st.address,
                 "upi_id": st.upi_id,
-                "overview": snapshots.get("TODAY", {}),
-                "snapshots": snapshots,
-                "inventory": inventory,
-                "khata": khata,
-                "reports": reports,
-                "categories": categories,
-                "demands": demands,
-                "vendors": vendors,
-                "synced_at": datetime.utcnow().isoformat()
+                "lan_url": _lan_url,
+                "synced_at": datetime.utcnow().isoformat(),
             }
+            for sec_name, sec_data in sections.items():
+                sec_hash = hashlib.sha256(json.dumps(sec_data, sort_keys=True, default=str).encode("utf-8")).hexdigest()
+                new_hashes[sec_name] = sec_hash
+                if force or prev_hashes.get(sec_name) != sec_hash:
+                    payload[sec_name] = sec_data
+                    if sec_name == "snapshots":
+                        payload["overview"] = sec_data.get("TODAY", {})
 
             sync_endpoint = f"{hub_url}/api/v1/hub/sync"
             response = requests.post(
@@ -709,34 +761,166 @@ class CloudSyncService:
                                 customer_name=d.get("customer_name"),
                                 customer_phone=d.get("customer_phone"),
                                 request_count=d.get("request_count", 1),
-                                notes=d.get("notes") or "Logged remotely from Dolly POS Mobile App"
+                                notes=d.get("notes") or None,
+                                source="MOBILE"
                             )
                             db.add(new_demand)
                             pulled_demands_count += 1
 
-                # 2. Process pending products added remotely from mobile app to pull into local DB
+                # Record hashes cleanly on successful response
+                if not hasattr(cls, "_SECTION_HASHES"):
+                    cls._SECTION_HASHES = {}
+                cls._SECTION_HASHES[store_token] = new_hashes
+
+                # If Cloud Hub restarted / wiped ephemeral cache while laptop stayed running,
+                # push a full snapshot immediately on the next call.
+                if res_data.get("needs_full_sync") and not force and not _retrying_full:
+                    cls._SECTION_HASHES.pop(store_token, None)
+                    return cls.sync_to_cloud(db, force=True, _retrying_full=True)
+
+                # 2. Process pending products added remotely from mobile app (full parity + collision guard)
+                from app.api.inventory_router import generate_next_daily_barcode, _apply_product_updates
                 pending_products = res_data.get("pending_products", [])
                 pulled_products_count = 0
+                reserved_pull_bc = set()
                 for p in pending_products:
-                    p_name = p.get("name", "").strip()
-                    p_barcode = p.get("barcode", "").strip()
-                    if p_name and p_barcode:
-                        existing_p = db.query(Product).filter(Product.barcode == p_barcode).first()
-                        if not existing_p:
-                            new_prod = Product(
-                                name=p_name,
-                                barcode=p_barcode,
-                                category_id=p.get("category_id"),
-                                purchase_price=float(p.get("purchase_price", 0.0)),
-                                selling_price=float(p.get("selling_price", 0.0)),
-                                mrp=float(p.get("mrp") or p.get("selling_price", 0.0)),
-                                stock_quantity=int(p.get("stock_quantity", 1)),
-                                min_stock_alert=int(p.get("min_stock_alert", 3)),
-                                is_active=True,
-                                created_at=datetime.utcnow()
-                            )
-                            db.add(new_prod)
-                            pulled_products_count += 1
+                    p_name = (p.get("name") or "").strip()
+                    p_barcode = (p.get("barcode") or "").strip()
+                    if not p_name:
+                        continue
+                    if not p_barcode or db.query(Product).filter(Product.barcode == p_barcode).first() or p_barcode in reserved_pull_bc:
+                        p_barcode = generate_next_daily_barcode(db, reserved_codes=reserved_pull_bc, source="mobile")
+                    else:
+                        reserved_pull_bc.add(p_barcode)
+                    extra = p.get("extra") if isinstance(p.get("extra"), dict) else {}
+                    p_cost = float(p.get("purchase_price") or 0.0)
+                    t_cost = float(extra.get("transportation_cost") or p.get("transportation_cost") or 0.0)
+                    s_price = float(p.get("selling_price") or 0.0)
+                    mrp_val = float(p.get("mrp") or s_price)
+                    gst_val = float(extra.get("gst_percent") or p.get("gst_percent") or 0.0)
+                    sd_raw = (extra.get("speed_dial_code") or p.get("speed_dial_code") or "").strip().upper() or None
+                    if sd_raw and db.query(Product).filter(Product.is_active == True, func.upper(Product.speed_dial_code) == sd_raw).first():
+                        sd_raw = None
+                    qty_val = max(0, int(p.get("stock_quantity", 1) or 0))
+                    eff_cost = p_cost + t_cost
+                    new_prod = Product(
+                        name=p_name,
+                        barcode=p_barcode,
+                        sku=f"DLY-MOB-{int(datetime.utcnow().timestamp())}-{pulled_products_count + 1}",
+                        category_id=p.get("category_id"),
+                        subcategory_id=extra.get("subcategory_id") or p.get("subcategory_id"),
+                        size=extra.get("size") or p.get("size"),
+                        color=extra.get("color") or p.get("color"),
+                        fabric=extra.get("fabric") or p.get("fabric"),
+                        season=extra.get("season") or p.get("season"),
+                        vendor_code=extra.get("vendor_code") or p.get("vendor_code"),
+                        purchase_price=p_cost,
+                        transportation_cost=t_cost,
+                        average_landed_cost=eff_cost,
+                        selling_price=s_price,
+                        mrp=mrp_val,
+                        gst_percent=gst_val,
+                        cgst_percent=round(gst_val / 2.0, 2) if gst_val > 0 else 0.0,
+                        sgst_percent=round(gst_val / 2.0, 2) if gst_val > 0 else 0.0,
+                        margin_percent=round(((s_price - eff_cost) / eff_cost) * 100, 2) if eff_cost > 0 and s_price > 0 else 0.0,
+                        stock_quantity=qty_val,
+                        min_stock_alert=int(p.get("min_stock_alert", 3) or 3),
+                        is_speed_dial=bool(sd_raw),
+                        speed_dial_code=sd_raw,
+                        is_active=True,
+                        created_at=datetime.utcnow()
+                    )
+                    db.add(new_prod)
+                    db.flush()
+                    if qty_val > 0:
+                        inventory_ledger_service.record_manual_stock_adjustment(
+                            db=db, product=new_prod, new_stock_quantity=qty_val, reason="Synced from Mobile App"
+                        )
+                    db.add(ProductPriceHistory(
+                        product_id=new_prod.id, old_purchase_price=0.0, new_purchase_price=p_cost,
+                        old_selling_price=0.0, new_selling_price=s_price, old_mrp=0.0, new_mrp=mrp_val,
+                        reason="Mobile Add (Cloud Sync)", changed_by="Mobile Companion"
+                    ))
+                    if extra.get("send_to_queue"):
+                        q_copies = int(extra.get("queue_copies") or max(1, qty_val))
+                        db.add(MobilePrintQueueItem(
+                            product_id=new_prod.id, product_name=new_prod.name, barcode=new_prod.barcode,
+                            size=new_prod.size, color=new_prod.color, fabric=new_prod.fabric,
+                            mrp=mrp_val, selling_price=s_price, copies=max(1, q_copies), source="MOBILE"
+                        ))
+                    pulled_products_count += 1
+
+                # 2b. Process pending product updates/restocks from mobile app
+                for pu in res_data.get("pending_product_updates", []):
+                    try:
+                        target_p = None
+                        if pu.get("product_id"):
+                            target_p = db.query(Product).filter(Product.id == int(pu["product_id"]), Product.is_active == True).first()
+                        if not target_p and pu.get("product_barcode"):
+                            target_p = db.query(Product).filter(Product.barcode == str(pu["product_barcode"]).strip(), Product.is_active == True).first()
+                        if not target_p and pu.get("product_name"):
+                            target_p = db.query(Product).filter(func.lower(Product.name) == str(pu["product_name"]).strip().lower(), Product.is_active == True).first()
+                        if target_p and isinstance(pu.get("updates"), dict):
+                            upd = dict(pu["updates"])
+                            add_q = int(upd.pop("add_stock_qty", 0) or 0)
+                            send_q = bool(upd.pop("send_to_queue", False))
+                            q_copies = upd.pop("queue_copies", None)
+                            upd_clean = {k: v for k, v in upd.items() if hasattr(Product, k) and k not in ["id", "barcode", "created_at"]}
+                            orig_prices = (target_p.purchase_price, getattr(target_p, "transportation_cost", 0.0) or 0.0, target_p.selling_price, target_p.mrp)
+                            if add_q > 0:
+                                upd_clean.pop("stock_quantity", None)
+                                mov = inventory_ledger_service.record_purchase_inward(
+                                    db=db, product=target_p, quantity=add_q,
+                                    unit_cost_price=upd_clean.get("purchase_price", target_p.purchase_price),
+                                    allocated_freight=upd_clean.get("transportation_cost", getattr(target_p, "transportation_cost", 0.0) or 0.0),
+                                    purchase_number=None, user_id=None
+                                )
+                                mov.reason = f"Mobile Restock (+{add_q} pcs)"
+                            for k, val in upd_clean.items():
+                                if k != "stock_quantity":
+                                    setattr(target_p, k, val)
+                            if upd_clean.get("stock_quantity") is not None and add_q == 0:
+                                inventory_ledger_service.record_manual_stock_adjustment(
+                                    db=db, product=target_p, new_stock_quantity=int(upd_clean["stock_quantity"]), reason="Mobile Update (Cloud Sync)"
+                                )
+                            target_p.updated_at = datetime.utcnow()
+                            if send_q:
+                                c_val = max(1, int(q_copies or add_q or target_p.stock_quantity or 1))
+                                db.add(MobilePrintQueueItem(
+                                    product_id=target_p.id, product_name=target_p.name, barcode=target_p.barcode,
+                                    size=target_p.size, color=target_p.color, fabric=target_p.fabric,
+                                    mrp=float(target_p.mrp or target_p.selling_price or 0.0),
+                                    selling_price=float(target_p.selling_price or 0.0),
+                                    copies=c_val, source="MOBILE"
+                                ))
+                    except Exception:
+                        pass
+
+                # 2c. Process pending mobile print jobs queued from off-LAN mobile app
+                for pj in res_data.get("pending_print_jobs", []):
+                    try:
+                        bc = (pj.get("barcode") or "").strip()
+                        if not bc:
+                            continue
+                        ex_j = db.query(MobilePrintQueueItem).filter(MobilePrintQueueItem.barcode == bc).first()
+                        copies_j = max(1, int(pj.get("copies") or 1))
+                        if ex_j:
+                            ex_j.copies = copies_j
+                        else:
+                            db.add(MobilePrintQueueItem(
+                                product_id=pj.get("product_id"),
+                                product_name=pj.get("product_name") or bc,
+                                barcode=bc,
+                                size=pj.get("size"),
+                                color=pj.get("color"),
+                                fabric=pj.get("fabric"),
+                                mrp=float(pj.get("mrp") or pj.get("selling_price") or 0.0),
+                                selling_price=float(pj.get("selling_price") or pj.get("mrp") or 0.0),
+                                copies=copies_j,
+                                source="MOBILE",
+                            ))
+                    except Exception:
+                        pass
 
                 # 3. Process pending demand mutations (status updates & deletions made from mobile)
                 pending_mutations = res_data.get("pending_demand_mutations", [])
@@ -912,8 +1096,14 @@ class CloudSyncService:
 
                         if target_vendor and updates:
                             for k, val in updates.items():
-                                if hasattr(target_vendor, k) and val is not None:
-                                    setattr(target_vendor, k, val)
+                                if not hasattr(target_vendor, k):
+                                    continue
+                                if k in ["name", "phone"]:
+                                    if isinstance(val, str) and val.strip():
+                                        setattr(target_vendor, k, val.strip())
+                                else:
+                                    cleaned = val.strip() if isinstance(val, str) else val
+                                    setattr(target_vendor, k, cleaned if cleaned != "" else None)
                     except Exception:
                         pass
 
@@ -945,6 +1135,12 @@ class CloudSyncService:
 
                         if vendor_rec and amt > 0:
                             current_due = float(vendor_rec.outstanding_due or 0.0)
+                            custom_created_at = None
+                            if pvp.get("payment_date"):
+                                try:
+                                    custom_created_at = datetime.strptime(str(pvp["payment_date"])[:10], "%Y-%m-%d").replace(hour=6, minute=30)
+                                except Exception:
+                                    custom_created_at = None
                             if is_due:
                                 new_balance = round(current_due + amt, 2)
                                 vendor_rec.outstanding_due = new_balance
@@ -971,6 +1167,8 @@ class CloudSyncService:
                                     payment_mode=pvp.get("payment_mode") or "UPI",
                                     notes=pvp.get("notes") or "Paid via Dolly POS Mobile App"
                                 )
+                            if custom_created_at:
+                                v_ledger.created_at = custom_created_at
                             db.add(v_ledger)
                     except Exception:
                         pass

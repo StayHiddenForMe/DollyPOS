@@ -34,19 +34,18 @@ const MainNavigator = () => {
     <Tab.Navigator
       screenOptions={{
         headerShown: false,
+        tabBarShowLabel: false,
+        tabBarHideOnKeyboard: true,
+        sceneStyle: { backgroundColor: colors.bg },
         tabBarActiveTintColor: colors.brand[600],
         tabBarInactiveTintColor: colors.textMuted,
         tabBarStyle: {
           backgroundColor: colors.card,
           borderTopColor: colors.cardBorder,
           borderTopWidth: 1,
-          height: 60,
-          paddingBottom: 8,
+          height: 52,
+          paddingBottom: 6,
           paddingTop: 6,
-        },
-        tabBarLabelStyle: {
-          fontSize: 10,
-          fontWeight: '700',
         },
       }}
     >

@@ -9,6 +9,11 @@ import {
   initializeApiConfig,
   getSavedBusinesses,
   saveBusinessesList,
+  resolveActiveStore,
+  TransportMode,
+  subscribeTelemetry,
+  reportTelemetry,
+  resetLanProbeCache,
 } from '../services/api';
 import { NetworkInfo, BusinessStore } from '../types';
 
@@ -20,13 +25,16 @@ interface ConnectionContextType {
   networkInfo: NetworkInfo | null;
   latencyMs: number | null;
   lastChecked: Date | null;
+  transportMode: TransportMode;
+  lastDataSyncAt: Date | null;
+  lastLanStatus: string;
   stores: BusinessStore[];
   activeStore: BusinessStore | null;
   updateServerUrl: (url: string) => Promise<boolean>;
   checkConnection: (targetUrl?: string) => Promise<boolean>;
   setLiveShopName: (name: string) => void;
   switchBusiness: (url: string, storeName?: string) => Promise<boolean>;
-  addStoreByToken: (token: string, hubUrl?: string) => Promise<{ success: boolean; error?: string; store?: BusinessStore }>;
+  addStoreByToken: (token: string, hubUrl?: string, lanUrl?: string) => Promise<{ success: boolean; error?: string; store?: BusinessStore }>;
   switchStore: (storeId: string) => Promise<boolean>;
   removeStore: (storeId: string) => Promise<boolean>;
   refreshStores: () => Promise<void>;
@@ -42,6 +50,18 @@ export const ConnectionProvider: React.FC<{ children: ReactNode }> = ({ children
   const [networkInfo, setNetworkInfo] = useState<NetworkInfo | null>(null);
   const [latencyMs, setLatencyMs] = useState<number | null>(null);
   const [lastChecked, setLastChecked] = useState<Date | null>(null);
+  const [transportMode, setTransportMode] = useState<TransportMode>('OFFLINE');
+  const [lastDataSyncAt, setLastDataSyncAt] = useState<Date | null>(null);
+  const [lastLanStatus, setLastLanStatus] = useState<string>('Checking Wi-Fi...');
+
+  useEffect(() => {
+    return subscribeTelemetry((t) => {
+      setTransportMode(t.mode);
+      if (t.lastSyncAt) {
+        setLastDataSyncAt(new Date(t.lastSyncAt));
+      }
+    });
+  }, []);
   const [stores, setStores] = useState<BusinessStore[]>([]);
   const [activeStore, setActiveStoreState] = useState<BusinessStore | null>(null);
 
@@ -101,10 +121,16 @@ export const ConnectionProvider: React.FC<{ children: ReactNode }> = ({ children
 
   const checkConnection = async (targetUrl?: string): Promise<boolean> => {
     if (isCheckingRef.current) return isOnline;
-    if (!activeStore && !targetUrl) {
+    const currentStore = activeStore || (await resolveActiveStore());
+    const cleanTarget =
+      targetUrl && targetUrl.trim().replace(/\/$/, '') !== DEFAULT_SERVER_URL
+        ? targetUrl.trim().replace(/\/$/, '')
+        : '';
+    if (!currentStore && !cleanTarget) {
       setIsOnline(false);
       setIsPosOnline(false);
       setIsChecking(false);
+      setLastLanStatus('No store paired yet');
       return false;
     }
     isCheckingRef.current = true;
@@ -112,26 +138,110 @@ export const ConnectionProvider: React.FC<{ children: ReactNode }> = ({ children
     const start = Date.now();
 
     try {
-      // 1. If active store has a Store Access Token, verify via 24/7 Cloud Hub
-      if (activeStore && activeStore.token) {
-        const hubRes = await api.checkStoreStatus(activeStore.token, activeStore.hub_url);
+      // 1. LAN-First Check: If phone is inside Shop Wi-Fi, connect directly to Laptop POS (0 cloud bandwidth!)
+      const storeLan = currentStore?.url && currentStore.url !== DEFAULT_SERVER_URL ? currentStore.url : '';
+      const savedLan = serverUrl && serverUrl !== DEFAULT_SERVER_URL ? serverUrl : '';
+      const lanCandidate = (cleanTarget || storeLan || savedLan || '').trim().replace(/\/$/, '');
+
+      if (!lanCandidate) {
+        setLastLanStatus('No Laptop LAN IP saved yet (Scan QR or enter http://192.168.x.x:8000)');
+      } else {
+        try {
+          const info = await api.checkNetworkInfo(lanCandidate);
+          const expectedToken = (currentStore?.token || '').trim().toUpperCase();
+          const gotToken = (info?.store_token || '').trim().toUpperCase();
+          if (!expectedToken || !gotToken || expectedToken === gotToken) {
+            const elapsed = Date.now() - start;
+            setIsOnline(true);
+            setIsPosOnline(true);
+            setNetworkInfo({ ...info, status: 'ONLINE' });
+            setLatencyMs(elapsed);
+            setLastChecked(new Date());
+            setLastLanStatus(`Connected direct to ${lanCandidate} (${elapsed} ms)`);
+            reportTelemetry('WIFI_LAN', lanCandidate, false);
+
+            if (info.store_token && (!currentStore || !currentStore.token || currentStore.url !== lanCandidate)) {
+              const autoStore: BusinessStore = {
+                id: currentStore?.id || `store_${Date.now()}`,
+                name: info.shop_name || currentStore?.name || 'Dolly Toys & Kids Wear',
+                token: info.store_token,
+                tagline: info.tagline,
+                url: lanCandidate,
+                hub_url: info.cloud_hub_url || currentStore?.hub_url || DEFAULT_HUB_URL,
+                is_active: true,
+                is_pos_online: true,
+                last_synced: info.server_time,
+              };
+              const existingList = await getSavedBusinesses();
+              const filtered = existingList.filter((s) => s.token !== info.store_token && s.id !== autoStore.id);
+              filtered.push(autoStore);
+              await saveBusinessesList(filtered);
+              setStores(filtered);
+              setActiveStoreState(autoStore);
+            }
+            setIsChecking(false);
+            isCheckingRef.current = false;
+            return true;
+          } else {
+            setLastLanStatus(`LAN IP ${lanCandidate} belongs to another store (${gotToken})`);
+          }
+        } catch (lanErr: any) {
+          const errMsg = lanErr?.code === 'ECONNABORTED' ? 'Timeout (Check laptop Wi-Fi & Firewall)' : (lanErr?.message || 'Unreachable');
+          setLastLanStatus(`LAN ${lanCandidate}: ${errMsg}`);
+        }
+      }
+
+      // 2. Cloud Hub 24/7 Fallback (when outside shop or Laptop POS is sleeping/closed)
+      if (currentStore && currentStore.token) {
+        const hubRes = await api.checkStoreStatus(currentStore.token, currentStore.hub_url);
+        const discoveredLan = (hubRes.lan_url || '').trim().replace(/\/$/, '');
+        if (discoveredLan && discoveredLan !== currentStore.url) {
+          try {
+            const list = await getSavedBusinesses();
+            const patched = list.map((s) =>
+              s.id === currentStore.id ? { ...s, url: discoveredLan } : s
+            );
+            await saveBusinessesList(patched);
+            setStores(patched);
+            setActiveStoreState((prev) => (prev && prev.id === currentStore.id ? { ...prev, url: discoveredLan } : prev));
+            await saveServerUrlToStorage(discoveredLan);
+            setUrlState(discoveredLan);
+            const info = await api.checkNetworkInfo(discoveredLan);
+            if (!info?.store_token || info.store_token.toUpperCase() === currentStore.token.toUpperCase()) {
+              const elapsed = Date.now() - start;
+              setIsOnline(true);
+              setIsPosOnline(true);
+              setNetworkInfo({ ...info, status: 'ONLINE' });
+              setLatencyMs(elapsed);
+              setLastChecked(new Date());
+              setLastLanStatus(`Auto-discovered & connected to ${discoveredLan} (${elapsed} ms)`);
+              reportTelemetry('WIFI_LAN', discoveredLan, false);
+              setIsChecking(false);
+              isCheckingRef.current = false;
+              return true;
+            }
+          } catch (dErr: any) {
+            setLastLanStatus(`LAN ${discoveredLan}: ${dErr?.message || 'Unreachable'}`);
+          }
+        }
         const elapsed = Date.now() - start;
         setIsOnline(true);
         setIsPosOnline(Boolean(hubRes.is_pos_online));
         setLatencyMs(elapsed);
         setLastChecked(new Date());
+        reportTelemetry('CLOUD_HUB', null, false);
 
-        const liveName = hubRes.shop_name || activeStore.name || 'Dolly POS Store';
-        if (hubRes.shop_name && hubRes.shop_name !== activeStore.name) {
-          updateStoreName(activeStore.id, hubRes.shop_name);
+        const liveName = hubRes.shop_name || currentStore.name || 'Dolly POS Store';
+        if (hubRes.shop_name && hubRes.shop_name !== currentStore.name) {
+          updateStoreName(currentStore.id, hubRes.shop_name);
         }
 
-        setNetworkInfo((prev) => ({
+        setNetworkInfo(() => ({
           shop_name: liveName,
-          tagline: prev?.tagline || 'Store Access Token Connected',
-          local_ip: prev?.local_ip || 'Cloud',
-          port: prev?.port || 443,
-          api_base_url: activeStore.hub_url || DEFAULT_HUB_URL,
+          tagline: hubRes.is_pos_online ? 'Cloud Live Mode' : 'Offline Cache Mode (POS Closed)',
+          local_ip: 'Cloud Hub',
+          port: 443,
+          api_base_url: currentStore.hub_url || DEFAULT_HUB_URL,
           server_time: hubRes.last_seen_at || new Date().toISOString(),
           status: hubRes.is_pos_online ? 'ONLINE' : 'POS_OFFLINE',
         }));
@@ -141,55 +251,20 @@ export const ConnectionProvider: React.FC<{ children: ReactNode }> = ({ children
         return true;
       }
 
-      // 2. Direct LAN connection fallback
-      const url = targetUrl || serverUrl;
-      const info = await api.checkNetworkInfo(url);
-      const elapsed = Date.now() - start;
-      setIsOnline(true);
-      setIsPosOnline(true);
-      setNetworkInfo(info);
-      setLatencyMs(elapsed);
-      setLastChecked(new Date());
-
-      // Auto-bind Store Token from local POS so mobile app can use 24/7 Cloud Hub when laptop is off
-      if (info.store_token) {
-        if (!activeStore || !activeStore.token) {
-          const autoStore: BusinessStore = {
-            id: activeStore?.id || `store_${Date.now()}`,
-            name: info.shop_name || 'Dolly Toys & Kids Wear',
-            token: info.store_token,
-            tagline: info.tagline,
-            url: url,
-            hub_url: info.cloud_hub_url || DEFAULT_HUB_URL,
-            is_active: true,
-            is_pos_online: true,
-            last_synced: info.server_time,
-          };
-          const existingList = await getSavedBusinesses();
-          const filtered = existingList.filter((s) => s.token !== info.store_token && s.id !== autoStore.id);
-          filtered.push(autoStore);
-          await saveBusinessesList(filtered);
-          setStores(filtered);
-          setActiveStoreState(autoStore);
-        }
-      }
-
-      setIsChecking(false);
-      isCheckingRef.current = false;
-      return true;
+      throw new Error('Offline');
     } catch (err) {
-      // If direct LAN failed (laptop closed / off), check if we have a 24/7 Cloud Hub store token!
-      if (activeStore && activeStore.token) {
+      if (currentStore && currentStore.token) {
         try {
-          const hubRes = await api.checkStoreStatus(activeStore.token, activeStore.hub_url);
+          const hubRes = await api.checkStoreStatus(currentStore.token, currentStore.hub_url);
           setIsOnline(true);
           setIsPosOnline(Boolean(hubRes.is_pos_online));
+          reportTelemetry('CLOUD_HUB', null, false);
           setNetworkInfo((prev) => ({
-            shop_name: hubRes.shop_name || activeStore.name,
+            shop_name: hubRes.shop_name || currentStore.name,
             tagline: prev?.tagline || 'Cloud 24/7 Mode (Laptop Offline)',
-            local_ip: prev?.local_ip || 'Cloud Hub',
-            port: prev?.port || 443,
-            api_base_url: activeStore.hub_url || DEFAULT_HUB_URL,
+            local_ip: 'Cloud Hub',
+            port: 443,
+            api_base_url: currentStore.hub_url || DEFAULT_HUB_URL,
             server_time: hubRes.last_seen_at || new Date().toISOString(),
             status: hubRes.is_pos_online ? 'ONLINE' : 'POS_OFFLINE',
           }));
@@ -205,6 +280,7 @@ export const ConnectionProvider: React.FC<{ children: ReactNode }> = ({ children
       setIsPosOnline(false);
       setLatencyMs(null);
       setLastChecked(new Date());
+      reportTelemetry('OFFLINE', null, false);
       setIsChecking(false);
       isCheckingRef.current = false;
       return false;
@@ -223,20 +299,78 @@ export const ConnectionProvider: React.FC<{ children: ReactNode }> = ({ children
     updateStoreName(activeStore?.id, name);
   }, [activeStore?.id, updateStoreName]);
 
-  // Multi-Store: Add store using Store Access Token
+  // Multi-Store: Add store using Store Access Token (+ optional LAN IP from QR)
   const addStoreByToken = async (
     token: string,
-    hubUrl?: string
+    hubUrl?: string,
+    lanUrl?: string
   ): Promise<{ success: boolean; error?: string; store?: BusinessStore }> => {
     try {
       const cleanToken = token.trim().toUpperCase();
-      const verified = await api.pairStoreWithToken(cleanToken, hubUrl);
+      let cleanLan = lanUrl ? lanUrl.trim().replace(/\/$/, '') : undefined;
+      let verified: any = null;
+      let lanInfo: NetworkInfo | null = null;
+
+      // Try LAN first if QR included local shop IP (even when Cloud Hub is sleeping or slow)
+      if (cleanLan) {
+        try {
+          const info = await api.checkNetworkInfo(cleanLan);
+          const gotTok = (info?.store_token || '').trim().toUpperCase();
+          if (!gotTok || gotTok === cleanToken) {
+            lanInfo = info;
+            await saveServerUrlToStorage(cleanLan);
+            setUrlState(cleanLan);
+          }
+        } catch {}
+      }
+
+      try {
+        verified = await api.pairStoreWithToken(cleanToken, hubUrl);
+        if (!cleanLan && verified?.lan_url) {
+          cleanLan = String(verified.lan_url).trim().replace(/\/$/, '');
+          try {
+            const info = await api.checkNetworkInfo(cleanLan);
+            if (!info?.store_token || info.store_token.toUpperCase() === cleanToken) {
+              lanInfo = info;
+              await saveServerUrlToStorage(cleanLan);
+              setUrlState(cleanLan);
+            }
+          } catch {}
+        }
+      } catch (hubErr) {
+        if (!lanInfo) throw hubErr;
+      }
 
       const existingStores = await getSavedBusinesses();
       // Check if store with same token already exists
       const alreadyExists = existingStores.find((s) => s.token === cleanToken);
       if (alreadyExists) {
-        // Activate it
+        if (cleanLan || hubUrl) {
+          const updatedExisting = existingStores.map((s) =>
+            s.id === alreadyExists.id
+              ? {
+                  ...s,
+                  url: cleanLan || s.url,
+                  hub_url: hubUrl || s.hub_url || DEFAULT_HUB_URL,
+                  name: lanInfo?.shop_name || verified?.shop_name || s.name,
+                  is_active: true,
+                }
+              : { ...s, is_active: false }
+          );
+          await saveBusinessesList(updatedExisting);
+          setStores(updatedExisting);
+          const freshTarget = updatedExisting.find((s) => s.id === alreadyExists.id) || alreadyExists;
+          setActiveStoreState(freshTarget);
+          setIsPosOnline(Boolean(lanInfo || verified?.is_pos_online));
+          setIsOnline(true);
+          if (lanInfo && cleanLan) {
+            setLastLanStatus(`Connected direct to ${cleanLan}`);
+            reportTelemetry('WIFI_LAN', cleanLan, false);
+          } else {
+            reportTelemetry('CLOUD_HUB', null, false);
+          }
+          return { success: true, store: freshTarget };
+        }
         await switchStore(alreadyExists.id);
         return { success: true, store: alreadyExists };
       }
@@ -244,14 +378,15 @@ export const ConnectionProvider: React.FC<{ children: ReactNode }> = ({ children
       const newStoreId = `store_${Date.now()}`;
       const newStore: BusinessStore = {
         id: newStoreId,
-        name: verified.shop_name || `Store ${cleanToken}`,
+        name: lanInfo?.shop_name || verified?.shop_name || `Store ${cleanToken}`,
         token: cleanToken,
-        tagline: verified.tagline,
-        address: verified.address,
-        hub_url: hubUrl || DEFAULT_HUB_URL,
+        tagline: lanInfo?.tagline || verified?.tagline,
+        address: verified?.address,
+        url: cleanLan,
+        hub_url: hubUrl || lanInfo?.cloud_hub_url || DEFAULT_HUB_URL,
         is_active: true,
-        is_pos_online: verified.is_pos_online,
-        last_synced: verified.last_seen_at || undefined,
+        is_pos_online: Boolean(lanInfo || verified?.is_pos_online),
+        last_synced: verified?.last_seen_at || undefined,
       };
 
       // Set other stores inactive
@@ -261,7 +396,7 @@ export const ConnectionProvider: React.FC<{ children: ReactNode }> = ({ children
       await saveBusinessesList(updatedList);
       setStores(updatedList);
       setActiveStoreState(newStore);
-      setIsPosOnline(Boolean(verified.is_pos_online));
+      setIsPosOnline(Boolean(newStore.is_pos_online));
       setIsOnline(true);
 
       return { success: true, store: newStore };
@@ -292,7 +427,7 @@ export const ConnectionProvider: React.FC<{ children: ReactNode }> = ({ children
         shop_name: target.name,
         tagline: target.tagline || 'Store Access Token Connected',
         local_ip: target.url || prev?.local_ip || 'Cloud',
-        port: prev?.port || 443,
+        port: 443,
         api_base_url: target.hub_url || prev?.api_base_url || DEFAULT_HUB_URL,
         server_time: new Date().toISOString(),
         status: target.is_pos_online ? 'ONLINE' : 'POS_OFFLINE',
@@ -365,9 +500,10 @@ export const ConnectionProvider: React.FC<{ children: ReactNode }> = ({ children
   useEffect(() => {
     const init = async () => {
       const { serverUrl: savedUrl, activeStore: initialStore } = await initializeApiConfig();
-      setUrlState(savedUrl);
+      const preferredUrl = (initialStore?.url && initialStore.url !== DEFAULT_SERVER_URL) ? initialStore.url : savedUrl;
+      setUrlState(preferredUrl);
       await refreshStores();
-      await checkConnection(savedUrl);
+      await checkConnection(preferredUrl);
     };
     init();
   }, [refreshStores]);
@@ -402,6 +538,9 @@ export const ConnectionProvider: React.FC<{ children: ReactNode }> = ({ children
         networkInfo,
         latencyMs,
         lastChecked,
+        transportMode,
+        lastDataSyncAt,
+        lastLanStatus,
         stores,
         activeStore,
         updateServerUrl,

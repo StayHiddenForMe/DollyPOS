@@ -34,11 +34,19 @@ def get_cloud_sync_status(
     if not st:
         raise HTTPException(status_code=404, detail="Store settings not found.")
 
-    # QR Pairing payload structure for 1-tap mobile pairing
+    import os
+    from app.config import settings
+    from app.api.mobile_router import get_laptop_local_ip
+    local_ip = get_laptop_local_ip()
+    port = int(os.environ.get("PORT", settings.PORT))
+    lan_url = f"http://{local_ip}:{port}"
+
+    # QR Pairing payload structure for 1-tap mobile pairing (includes LAN IP + Cloud Token)
     pairing_payload = {
         "store_token": st.store_token,
         "shop_name": st.shop_name,
-        "hub_url": st.cloud_hub_url or "https://dollypos-hub.onrender.com"
+        "hub_url": st.cloud_hub_url or "https://dollypos-hub.onrender.com",
+        "lan_url": lan_url
     }
 
     return {

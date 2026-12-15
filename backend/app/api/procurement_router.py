@@ -186,8 +186,9 @@ def get_lost_demand_requests(
             "request_count": l.request_count,
             "urgency": l.urgency.value,
             "status": l.status.value,
-            "notes": l.notes or "",
-            "created_at": l.created_at.strftime("%d-%b-%Y %I:%M %p")
+            "notes": (l.notes or "").replace("Logged remotely from Dolly POS Mobile App", "").strip(),
+            "source": getattr(l, "source", "DESKTOP") or "DESKTOP",
+            "created_at": l.created_at.strftime("%d %b, %I:%M %p")
         }
         for l in logs
     ]
@@ -221,6 +222,7 @@ def log_customer_lost_demand(
             existing.notes = f"{existing.notes or ''}; {req.notes}".strip("; ")
         db.commit()
         db.refresh(existing)
+        trigger_instant_cloud_sync()
         return {
             "success": True,
             "message": f"Updated request count to {existing.request_count} customers for '{existing.item_description}'",

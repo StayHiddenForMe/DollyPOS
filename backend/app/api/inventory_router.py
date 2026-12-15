@@ -169,17 +169,17 @@ def fast_search_products(
         results.append(p_out)
     return results
 
-def generate_next_daily_barcode(db: Session, reserved_codes: Optional[set] = None) -> str:
+def generate_next_daily_barcode(db: Session, reserved_codes: Optional[set] = None, source: str = "desktop") -> str:
     """
     Generates a 100% collision-free 12-digit barcode:
-    Format: 890 (3 digits) + YYMMDD (6 digits) + SSS (3 digits serial: 001-999).
-    Total length: exactly 12 digits.
-    Guarantees no collisions across days, resets sequence daily, and visually reveals stock intake date.
+    Format: 890 (3 digits) + YYMMDD (6 digits) + SSS (3 digits serial).
+    Serial partition prevents desktop/mobile conflicts:
+      - desktop: 001..500 first (overflows to 501+ only if 1..500 are full)
+      - mobile:  501..999 first (overflows to 001..500 only if 501..999 are full)
     """
     today = get_ist_today()
     date_prefix = f"890{today.strftime('%y%m%d')}"
 
-    # Query all existing barcodes starting with today's 9-digit prefix (both active & inactive)
     existing_codes = db.query(Product.barcode).filter(
         Product.barcode.like(f"{date_prefix}%")
     ).all()
@@ -198,15 +198,18 @@ def generate_next_daily_barcode(db: Session, reserved_codes: Optional[set] = Non
                 if suffix.isdigit():
                     used_serials.add(int(suffix))
 
-    serial = 1
-    while serial in used_serials:
-        serial += 1
+    if (source or "desktop").lower() == "mobile":
+        preferred_order = list(range(501, 1000)) + list(range(1, 501))
+    else:
+        preferred_order = list(range(1, 501)) + list(range(501, 1000))
 
+    serial = next((s for s in preferred_order if s not in used_serials), 1000)
     candidate = f"{date_prefix}{serial:03d}"
 
     # Global collision guard against any edge-case or legacy entry
     while db.query(Product).filter(Product.barcode == candidate).first() or (reserved_codes and candidate in reserved_codes):
-        serial += 1
+        used_serials.add(serial)
+        serial = next((s for s in preferred_order if s not in used_serials), serial + 1)
         candidate = f"{date_prefix}{serial:03d}"
 
     if reserved_codes is not None:
@@ -231,9 +234,9 @@ def get_product_by_id(product_id: int, db: Session = Depends(get_db)):
 
 
 @router.get("/next-barcode")
-def get_next_barcode_endpoint(db: Session = Depends(get_db)):
-    """Returns the next available 12-digit barcode for today (890 + YYMMDD + SSS)."""
-    return {"barcode": generate_next_daily_barcode(db)}
+def get_next_barcode_endpoint(source: str = Query("desktop"), db: Session = Depends(get_db)):
+    """Returns the next available 12-digit barcode for today (001-500 desktop, 501-999 mobile)."""
+    return {"barcode": generate_next_daily_barcode(db, source=source)}
 
 
 @router.get("/barcode/{barcode_val}", response_model=ProductOut)

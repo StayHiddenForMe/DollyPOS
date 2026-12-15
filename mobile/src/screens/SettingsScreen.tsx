@@ -38,10 +38,11 @@ import {
   ArrowRightLeft,
 } from 'lucide-react-native';
 import { Header } from '../components/Header';
+import { ResponsiveModalShell } from '../components/ResponsiveModalShell';
 import { useAuth } from '../context/AuthContext';
 import { useConnection } from '../context/ConnectionContext';
 import { useTheme } from '../context/ThemeContext';
-import { api, getSavedBusinesses, saveBusinessesList, DEFAULT_HUB_URL } from '../services/api';
+import { api, getSavedBusinesses, saveBusinessesList, DEFAULT_HUB_URL, resetLanProbeCache } from '../services/api';
 import { BusinessStore } from '../types';
 
 const normalizeServerInput = (input: string): string => {
@@ -71,6 +72,10 @@ export const SettingsScreen: React.FC = () => {
     isChecking,
     networkInfo,
     latencyMs,
+    lastChecked,
+    transportMode,
+    lastDataSyncAt,
+    lastLanStatus,
     stores,
     activeStore,
     updateServerUrl,
@@ -98,8 +103,8 @@ export const SettingsScreen: React.FC = () => {
   const [newStoreUrl, setNewStoreUrl] = useState('');
 
   useEffect(() => {
-    setInputUrl(serverUrl);
-  }, [serverUrl]);
+    setInputUrl(activeStore?.url || serverUrl);
+  }, [activeStore?.url, serverUrl]);
 
   const handleSaveAndTest = async () => {
     if (!inputUrl.trim()) {
@@ -149,6 +154,7 @@ export const SettingsScreen: React.FC = () => {
 
     let token = data.trim();
     let hubUrl = DEFAULT_HUB_URL;
+    let lanUrl: string | undefined = undefined;
     let isToken = false;
 
     try {
@@ -160,6 +166,10 @@ export const SettingsScreen: React.FC = () => {
       if (parsed.hub_url) {
         hubUrl = parsed.hub_url;
       }
+      if (parsed.lan_url) {
+        lanUrl = String(parsed.lan_url).trim();
+        setInputUrl(lanUrl);
+      }
     } catch {
       if (token.startsWith('DLY-STR') || (token.startsWith('DLY-') && token.length < 20 && !token.includes('.'))) {
         isToken = true;
@@ -168,7 +178,7 @@ export const SettingsScreen: React.FC = () => {
 
     if (isToken) {
       setSaving(true);
-      const res = await addStoreByToken(token.toUpperCase(), hubUrl);
+      const res = await addStoreByToken(token.toUpperCase(), hubUrl, lanUrl);
       setSaving(false);
       if (res.success && res.store) {
         Alert.alert(
@@ -333,7 +343,18 @@ export const SettingsScreen: React.FC = () => {
     ]);
   };
 
-  const isLocalLan = serverUrl.includes('192.168.') || serverUrl.includes('10.') || serverUrl.includes('172.');
+  const isLocalLan = transportMode === 'WIFI_LAN';
+  const lastSyncDate = lastDataSyncAt || lastChecked;
+  const lastSyncFormatted = lastSyncDate
+    ? lastSyncDate.toLocaleString('en-IN', {
+        day: '2-digit',
+        month: 'short',
+        hour: 'numeric',
+        minute: '2-digit',
+        second: '2-digit',
+        hour12: true,
+      })
+    : 'Not synced yet';
 
   return (
     <View style={[styles.container, { backgroundColor: colors.bg }]}>
@@ -360,12 +381,18 @@ export const SettingsScreen: React.FC = () => {
               )}
               <View>
                 <Text style={[styles.statusMainText, { color: colors.textPrimary }]}>
-                  {isOnline ? 'Online & Paired' : 'Offline / Unreachable'}
+                  {isOnline
+                    ? isLocalLan
+                      ? 'Wi-Fi Direct Connected'
+                      : 'Mobile Network / Cloud Hub'
+                    : 'Offline / Cached Mode'}
                 </Text>
                 <Text style={[styles.statusSubText, { color: colors.textMuted }]}>
                   {isOnline
-                    ? `Ping Latency: ${latencyMs ?? 0} ms (${(latencyMs ?? 0) < 60 ? 'Ultra Fast' : 'Remote Tunnel'})`
-                    : 'Check Wi-Fi network or Tunnel URL'}
+                    ? isLocalLan
+                      ? `Shop LAN (${latencyMs ?? 0} ms) • Zero Cloud Data`
+                      : `Internet Cloud Sync (${latencyMs ?? 0} ms)`
+                    : 'Check Wi-Fi or internet connection'}
                 </Text>
               </View>
             </View>
@@ -378,23 +405,47 @@ export const SettingsScreen: React.FC = () => {
                 </View>
                 <View style={[styles.modeTag, isLocalLan ? styles.modeTagLan : styles.modeTagCloud]}>
                   <Text style={[styles.modeTagText, isLocalLan ? styles.modeTagTextLan : styles.modeTagTextCloud]}>
-                    {isLocalLan ? 'Shop LAN' : 'Cloud Tunnel'}
+                    {isLocalLan ? 'Wi-Fi LAN' : 'Mobile Data / Net'}
                   </Text>
                 </View>
               </View>
             )}
           </View>
 
+          {/* Live Transfer & Last Sync Details */}
+          <View style={[styles.syncScheduleBanner, { backgroundColor: isDark ? 'rgba(30, 41, 59, 0.8)' : '#f8fafc', borderColor: colors.cardBorder, flexDirection: 'column', alignItems: 'flex-start', gap: 4 }]}>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+              {isLocalLan ? (
+                <Wifi size={13} color="#2563eb" />
+              ) : (
+                <Globe size={13} color="#7c3aed" />
+              )}
+              <Text style={[styles.syncScheduleText, { color: colors.textPrimary, fontWeight: '700' }]}>
+                Data Route: {isOnline ? (isLocalLan ? `Wi-Fi Direct (${activeStore?.url || serverUrl})` : 'Mobile Network / Cloud Hub') : 'Offline Cache'}
+              </Text>
+            </View>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+              <Clock size={13} color={colors.brand[600]} />
+              <Text style={[styles.syncScheduleText, { color: colors.textSecondary }]}>
+                Last Data Sync: {lastSyncFormatted}
+              </Text>
+            </View>
+            <Text style={[styles.syncScheduleText, { color: isLocalLan ? '#059669' : colors.warning, fontSize: 10 }]}>
+              Wi-Fi Check: {lastLanStatus}
+            </Text>
+          </View>
+
           {/* URL / Pairing Key Input */}
           <Text style={[styles.inputLabel, { color: colors.textSecondary }]}>
-            Server Base URL or Pairing Key
+            Server URL or Pairing Token
           </Text>
           <TextInput
             style={[styles.textInput, { backgroundColor: colors.surfaceSubtle, borderColor: colors.cardBorder, color: colors.textPrimary }]}
             value={inputUrl}
             onChangeText={setInputUrl}
-            placeholder="http://192.168.0.145:8000 or DLY-192-168-0-145-8000"
+            placeholder="http://192.168.0.145:8000 or DLY-..."
             placeholderTextColor={colors.textMuted}
+            underlineColorAndroid="transparent"
             autoCapitalize="none"
             autoCorrect={false}
           />
@@ -412,10 +463,13 @@ export const SettingsScreen: React.FC = () => {
 
             <TouchableOpacity
               style={[styles.testBtn, { backgroundColor: colors.surfaceSubtle, borderColor: colors.cardBorder }]}
-              onPress={() => checkConnection(normalizeServerInput(inputUrl))}
+              onPress={() => {
+                resetLanProbeCache();
+                checkConnection(normalizeServerInput(inputUrl));
+              }}
               disabled={isChecking}
             >
-              <Text style={[styles.testBtnText, { color: colors.textSecondary }]}>Ping</Text>
+              <Text style={[styles.testBtnText, { color: colors.textSecondary }]}>Check</Text>
             </TouchableOpacity>
 
             <TouchableOpacity
@@ -451,7 +505,7 @@ export const SettingsScreen: React.FC = () => {
           </View>
 
           <Text style={[styles.cardSubText, { color: colors.textSecondary }]}>
-            Manage multiple shops or branches on this phone. Switching connects directly to that store's server without mixing data.
+            Each branch connects to its own isolated store server.
           </Text>
 
           <View style={styles.storeList}>
@@ -538,7 +592,7 @@ export const SettingsScreen: React.FC = () => {
           </View>
 
           <Text style={[styles.cardSubText, { color: colors.textSecondary }]}>
-            Download a complete JSON snapshot of your entire POS database (all products, bills, and expenses) directly to your mobile phone.
+            Save a full JSON snapshot of products, bills & expenses on this phone.
           </Text>
 
           {lastBackupTime && (
@@ -714,7 +768,7 @@ export const SettingsScreen: React.FC = () => {
                 Shop Wi-Fi (Same Network)
               </Text>
               <Text style={[styles.stepDesc, { color: colors.textSecondary }]}>
-                Connect both your phone and POS laptop to your store Wi-Fi router. Enter the laptop's LAN IP (`http://192.168.0.145:8000`). Ultra-fast (&lt;20ms latency).
+                Same Wi-Fi router as POS laptop — changes sync immediately (&lt;20ms).
               </Text>
             </View>
           </View>
@@ -728,7 +782,7 @@ export const SettingsScreen: React.FC = () => {
                 Remote 4G / 5G Anywhere
               </Text>
               <Text style={[styles.stepDesc, { color: colors.textSecondary }]}>
-                When away from the store, scan the Pairing QR Code from Desktop POS Settings → Mobile Connect. Multiple phones can connect simultaneously without slowing down billing.
+                Outside shop: Cloud Hub refreshes every 3 min and checks updates every 60s.
               </Text>
             </View>
           </View>
@@ -738,6 +792,7 @@ export const SettingsScreen: React.FC = () => {
       {/* QR Code Scanner Camera Modal */}
       <Modal
         visible={isQrScannerOpen}
+        statusBarTranslucent
         animationType="slide"
         transparent={false}
         onRequestClose={() => setIsQrScannerOpen(false)}
@@ -784,19 +839,16 @@ export const SettingsScreen: React.FC = () => {
       </Modal>
 
       {/* Add Store / Branch Modal */}
-      <Modal
+      <ResponsiveModalShell
         visible={isAddStoreModalOpen}
-        animationType="slide"
-        transparent={true}
-        onRequestClose={() => setIsAddStoreModalOpen(false)}
+        onClose={() => setIsAddStoreModalOpen(false)}
       >
-        <View style={styles.modalOverlay}>
-          <View style={[styles.modalCard, { backgroundColor: colors.card }]}>
+        <ScrollView contentContainerStyle={styles.addBranchModalInner} keyboardShouldPersistTaps="handled">
             <Text style={[styles.modalTitle, { color: colors.textPrimary }]}>
               Add New Business Branch
             </Text>
             <Text style={[styles.modalSub, { color: colors.textSecondary }]}>
-              Connect via 1-tap QR code scan or enter your branch Store Access Token / LAN IP.
+              Scan Store Pairing QR Code or enter branch Access Token / LAN IP.
             </Text>
 
             {/* 1-Tap QR Scan Button */}
@@ -827,6 +879,7 @@ export const SettingsScreen: React.FC = () => {
               onChangeText={setNewStoreName}
               placeholder="e.g. Branch 2 - MG Road"
               placeholderTextColor={colors.textMuted}
+              underlineColorAndroid="transparent"
             />
 
             <Text style={[styles.modalLabel, { color: colors.textMuted }]}>Store Access Token or Laptop LAN IP</Text>
@@ -836,6 +889,7 @@ export const SettingsScreen: React.FC = () => {
               onChangeText={setNewStoreUrl}
               placeholder="e.g. DLY-STR2-9A3F or 192.168.0.150:8000"
               placeholderTextColor={colors.textMuted}
+              underlineColorAndroid="transparent"
               autoCapitalize="none"
               autoCorrect={false}
             />
@@ -855,9 +909,8 @@ export const SettingsScreen: React.FC = () => {
                 <Text style={styles.modalSaveBtnText}>Add Store</Text>
               </TouchableOpacity>
             </View>
-          </View>
-        </View>
-      </Modal>
+        </ScrollView>
+      </ResponsiveModalShell>
     </View>
   );
 };
@@ -913,6 +966,24 @@ const styles = StyleSheet.create({
   addStoreSmallBtnText: {
     fontSize: 11,
     fontWeight: '700',
+  },
+  syncScheduleBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+    borderRadius: 9,
+    borderWidth: 1,
+    marginBottom: 12,
+  },
+  syncScheduleText: {
+    fontSize: 11,
+    fontWeight: '600',
+    flex: 1,
+  },
+  addBranchModalInner: {
+    padding: 20,
   },
   statusRow: {
     flexDirection: 'row',

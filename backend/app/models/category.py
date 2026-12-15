@@ -13,7 +13,12 @@ class Category(Base):
     created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
 
     # Relationships
-    subcategories = relationship("Subcategory", back_populates="category", cascade="all, delete-orphan")
+    subcategories = relationship(
+        "Subcategory",
+        back_populates="category",
+        cascade="all, delete-orphan",
+        order_by="Subcategory.id",
+    )
     products = relationship("Product", back_populates="category")
 
 class Subcategory(Base):

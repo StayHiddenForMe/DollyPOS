@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import api from '../utils/api';
 import { Product } from '../types';
-import { Barcode as BarcodeIcon, Printer, Plus, Trash2, Tag, Search, RotateCcw, FileSpreadsheet, Sparkles } from 'lucide-react';
+import { Barcode as BarcodeIcon, Printer, Plus, Trash2, Tag, Search, RotateCcw, FileSpreadsheet, Sparkles, Smartphone, RefreshCw } from 'lucide-react';
 import { formatINR, formatDisplayName } from '../utils/formatters';
 import { BarcodeSticker } from '../components/barcode/BarcodeSticker';
 import {
@@ -21,6 +21,9 @@ export const BarcodePage: React.FC = () => {
   const [startSlot, setStartSlot] = useState<StartSlot>('left');
   const [generatedLabels, setGeneratedLabels] = useState<any[]>([]);
   const [isGenerating, setIsGenerating] = useState(false);
+  const [activeQueueTab, setActiveQueueTab] = useState<'DESKTOP' | 'MOBILE'>('DESKTOP');
+  const [mobileQueue, setMobileQueue] = useState<any[]>([]);
+  const [loadingMobileQueue, setLoadingMobileQueue] = useState(false);
   
   const { queue, addToQueue, updateCopies, removeFromQueue, clearQueue } = useBarcodeStore();
   const { settings, fetchSettings } = useSettingStore();
@@ -35,6 +38,22 @@ export const BarcodePage: React.FC = () => {
     fetchProducts();
   }, [search]);
 
+  const fetchMobileQueue = async () => {
+    setLoadingMobileQueue(true);
+    try {
+      const res = await api.get('/mobile/print-queue');
+      setMobileQueue(res.data?.items || []);
+    } catch (e) {
+      console.error('Failed to fetch mobile print queue:', e);
+    } finally {
+      setLoadingMobileQueue(false);
+    }
+  };
+
+  useEffect(() => {
+    fetchMobileQueue();
+  }, []);
+
   const fetchProducts = async () => {
     try {
       const res = await api.get(`/inventory/search?q=${encodeURIComponent(search)}&limit=30`);
@@ -45,19 +64,29 @@ export const BarcodePage: React.FC = () => {
   };
 
   const handleGenerateBatch = async () => {
-    if (queue.length === 0) return;
+    const sourceList = activeQueueTab === 'MOBILE' ? mobileQueue : queue;
+    if (sourceList.length === 0) return;
     setIsGenerating(true);
     try {
+      const itemsPayload = activeQueueTab === 'MOBILE'
+        ? mobileQueue.filter(m => m.product_id).map(m => ({ product_id: m.product_id, copies: m.copies }))
+        : queue.map(q => ({ product_id: q.product.id, copies: q.copies }));
+      if (itemsPayload.length === 0) {
+        alert('No linked POS products found in mobile queue. Save or sync products first.');
+        setIsGenerating(false);
+        return;
+      }
       const payload = {
         label_size_mm: rollType.includes('38x25') ? '38x25mm' : rollType.includes('50x35') ? '50x35mm' : '50x25mm',
-        items: queue.map(q => ({ product_id: q.product.id, copies: q.copies }))
+        items: itemsPayload
       };
       const res = await api.post('/barcode/batch-labels', payload);
       const enrichedLabels = (res.data.labels || []).map((lbl: any) => {
-        const matchedQueueItem = queue.find(q => q.product.barcode === lbl.barcode);
+        const matchedDesk = queue.find(q => q.product.barcode === lbl.barcode);
+        const matchedMob = mobileQueue.find(m => m.barcode === lbl.barcode);
         return {
           ...lbl,
-          fabric: lbl.fabric || matchedQueueItem?.product.fabric || undefined
+          fabric: lbl.fabric || matchedDesk?.product.fabric || matchedMob?.fabric || undefined
         };
       });
       setGeneratedLabels(enrichedLabels);
@@ -84,8 +113,27 @@ export const BarcodePage: React.FC = () => {
   };
 
   const handleExportDirectCsv = () => {
-    if (queue.length === 0) return;
     const stickerItems: PrintStickerItem[] = [];
+    if (activeQueueTab === 'MOBILE') {
+      if (mobileQueue.length === 0) return;
+      mobileQueue.forEach(m => {
+        const displayMrp = m.mrp || m.selling_price || 0;
+        for (let i = 0; i < (m.copies || 1); i++) {
+          stickerItems.push({
+            productName: m.product_name,
+            styleCode: m.fabric || undefined,
+            size: m.size || undefined,
+            color: m.color || undefined,
+            barcode: m.barcode,
+            mrp: displayMrp,
+            barcodeImage: ''
+          });
+        }
+      });
+      exportBarTenderCsv(stickerItems, 'DollyToys_Mobile_BarTender_Batch.csv');
+      return;
+    }
+    if (queue.length === 0) return;
     queue.forEach(q => {
       const displayMrp = q.product.mrp || q.product.selling_price || 0;
       for (let i = 0; i < q.copies; i++) {
@@ -100,11 +148,18 @@ export const BarcodePage: React.FC = () => {
         });
       }
     });
-
     exportBarTenderCsv(stickerItems, 'DollyToys_BarTender_Batch.csv');
   };
 
-  const handleClearQueue = () => {
+  const handleClearQueue = async () => {
+    if (activeQueueTab === 'MOBILE') {
+      try {
+        await api.delete('/mobile/print-queue');
+        setMobileQueue([]);
+        setGeneratedLabels([]);
+      } catch (e) { console.error(e); }
+      return;
+    }
     clearQueue();
     setGeneratedLabels([]);
   };
@@ -114,7 +169,27 @@ export const BarcodePage: React.FC = () => {
     setGeneratedLabels([]);
   };
 
+  const handleUpdateMobileCopies = async (itemId: number, copies: number) => {
+    const c = Math.max(1, copies);
+    setMobileQueue(prev => prev.map(m => m.id === itemId ? { ...m, copies: c } : m));
+    setGeneratedLabels([]);
+    try {
+      await api.put(`/mobile/print-queue/${itemId}`, { copies: c });
+    } catch (e) { console.error(e); }
+  };
+
+  const handleRemoveMobileItem = async (itemId: number) => {
+    setMobileQueue(prev => prev.filter(m => m.id !== itemId));
+    setGeneratedLabels([]);
+    try {
+      await api.delete(`/mobile/print-queue/${itemId}`);
+    } catch (e) { console.error(e); }
+  };
+
   const totalCopies = queue.reduce((a, b) => a + b.copies, 0);
+  const mobileTotalCopies = mobileQueue.reduce((a, b) => a + (b.copies || 1), 0);
+  const activeQueueCount = activeQueueTab === 'MOBILE' ? mobileQueue.length : queue.length;
+  const activeTotalCopies = activeQueueTab === 'MOBILE' ? mobileTotalCopies : totalCopies;
 
   return (
     <div className="h-full flex flex-col p-4 bg-slate-100 dark:bg-slate-950 overflow-hidden space-y-3 select-none">
@@ -131,7 +206,7 @@ export const BarcodePage: React.FC = () => {
         </div>
 
         <div className="flex items-center space-x-2">
-          {queue.length > 0 && (
+          {activeQueueCount > 0 && (
             <>
               <button
                 onClick={handleExportDirectCsv}
@@ -139,7 +214,7 @@ export const BarcodePage: React.FC = () => {
                 title="Download spreadsheet to open directly in BarTender desktop application"
               >
                 <FileSpreadsheet className="w-4 h-4 text-emerald-600" />
-                <span>Export BarTender CSV ({totalCopies})</span>
+                <span>Export BarTender CSV ({activeTotalCopies})</span>
               </button>
 
               <button
@@ -147,7 +222,7 @@ export const BarcodePage: React.FC = () => {
                 className="px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 font-bold text-xs flex items-center space-x-1.5 hover:text-rose-600"
               >
                 <RotateCcw className="w-3.5 h-3.5" />
-                <span>Clear Queue</span>
+                <span>{activeQueueTab === 'MOBILE' ? 'Clear Mobile Queue' : 'Clear Queue'}</span>
               </button>
             </>
           )}
@@ -234,8 +309,50 @@ export const BarcodePage: React.FC = () => {
           </div>
         </div>
 
-        {/* Right Col: Print Queue & Live Preview */}
+        {/* Right Col: Separate Desktop & Mobile Print Queues + Live Preview */}
         <div className="col-span-7 flex flex-col space-y-3 min-h-0">
+          {/* Queue Source Switcher + Refresh */} 
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5 bg-white dark:bg-slate-900 p-1 rounded-xl border border-slate-200 dark:border-slate-800 shadow-xs">
+              <button
+                type="button"
+                onClick={() => { setActiveQueueTab('DESKTOP'); setGeneratedLabels([]); }}
+                className={`px-3 py-1.5 rounded-lg text-xs font-bold flex items-center gap-1.5 transition-all ${
+                  activeQueueTab === 'DESKTOP'
+                    ? 'bg-slate-900 text-white shadow-xs'
+                    : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                }`}
+              >
+                <Tag className="w-3.5 h-3.5" />
+                <span>Desktop Queue ({totalCopies})</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => { setActiveQueueTab('MOBILE'); setGeneratedLabels([]); fetchMobileQueue(); }}
+                className={`px-3 py-1.5 rounded-lg text-xs font-bold flex items-center gap-1.5 transition-all ${
+                  activeQueueTab === 'MOBILE'
+                    ? 'bg-pink-600 text-white shadow-xs'
+                    : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                }`}
+              >
+                <Smartphone className="w-3.5 h-3.5" />
+                <span>Mobile Print Queue ({mobileTotalCopies})</span>
+              </button>
+            </div>
+            {activeQueueTab === 'MOBILE' && (
+              <button
+                type="button"
+                onClick={fetchMobileQueue}
+                disabled={loadingMobileQueue}
+                className="px-3 py-1.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-xs font-bold text-slate-700 dark:text-slate-200 hover:border-pink-400 hover:text-pink-600 flex items-center gap-1.5 shadow-xs transition-all"
+                title="Fetch latest barcodes queued from Mobile App"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${loadingMobileQueue ? 'animate-spin text-pink-600' : ''}`} />
+                <span>Refresh Mobile Queue</span>
+              </button>
+            )}
+          </div>
+
           {/* Queue Config Bar */}
           <div className="bg-white dark:bg-slate-900 p-3.5 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-xs flex flex-wrap items-center justify-between gap-2.5 text-xs">
             <div className="flex items-center space-x-2">
@@ -283,10 +400,12 @@ export const BarcodePage: React.FC = () => {
 
             <button
               onClick={handleGenerateBatch}
-              disabled={queue.length === 0 || isGenerating}
-              className="px-4 py-1.5 rounded-xl bg-slate-900 text-white font-bold text-xs shadow-md hover:bg-slate-800 disabled:opacity-40 transition-all active:scale-95"
+              disabled={activeQueueCount === 0 || isGenerating}
+              className={`px-4 py-1.5 rounded-xl text-white font-bold text-xs shadow-md disabled:opacity-40 transition-all active:scale-95 ${
+                activeQueueTab === 'MOBILE' ? 'bg-pink-600 hover:bg-pink-500' : 'bg-slate-900 hover:bg-slate-800'
+              }`}
             >
-              {isGenerating ? 'Generating...' : `Generate ${totalCopies} Stickers`}
+              {isGenerating ? 'Generating...' : `Generate ${activeTotalCopies} ${activeQueueTab === 'MOBILE' ? 'Mobile ' : ''}Stickers`}
             </button>
           </div>
 
@@ -317,6 +436,58 @@ export const BarcodePage: React.FC = () => {
                   ))}
                 </div>
               </div>
+            ) : activeQueueTab === 'MOBILE' ? (
+              mobileQueue.length === 0 ? (
+                <div className="h-full flex flex-col items-center justify-center text-slate-400 space-y-2">
+                  <Smartphone className="w-8 h-8 opacity-40 text-pink-500" />
+                  <p className="text-xs font-semibold">No barcodes sent from Mobile App yet</p>
+                  <p className="text-[11px] text-center max-w-sm">When you save/update a product on Mobile with &quot;Send Barcode to Queue&quot; enabled, click <b>Refresh Mobile Queue</b> here to load and print them.</p>
+                </div>
+              ) : (
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between pb-1 border-b text-[11px] text-slate-500 font-medium">
+                    <span>Mobile Queue: {mobileQueue.length} item(s) ({mobileTotalCopies} total labels)</span>
+                    <span className="text-pink-600 font-bold">Synced from Mobile App</span>
+                  </div>
+                  {mobileQueue.map(m => (
+                    <div key={m.id} className="p-3 bg-pink-50/40 dark:bg-pink-950/20 rounded-xl border border-pink-200/70 dark:border-pink-900/50 flex items-center justify-between text-xs">
+                      <div className="min-w-0 pr-2">
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          <span className="font-bold text-slate-900 dark:text-white truncate">{formatDisplayName(m.product_name)}</span>
+                          {m.fabric && (
+                            <span className="text-[10px] font-medium text-slate-400 dark:text-slate-500 shrink-0">{m.fabric}</span>
+                          )}
+                        </div>
+                        <div className="text-[10px] text-slate-500 font-mono flex flex-wrap items-center gap-2 mt-0.5">
+                          <span className="font-bold">{m.barcode}</span>
+                          {m.size && <span className="text-blue-600 font-bold">Sz: {m.size}</span>}
+                          {m.color && <span>{m.color}</span>}
+                          <span className="text-pink-600 font-bold">MRP ₹{m.mrp || m.selling_price}</span>
+                        </div>
+                      </div>
+                      <div className="flex items-center space-x-3">
+                        <div className="flex items-center space-x-1">
+                          <span className="text-slate-400 text-[11px]">Copies:</span>
+                          <input
+                            type="number"
+                            value={m.copies}
+                            onChange={(e) => handleUpdateMobileCopies(m.id, parseInt(e.target.value) || 1)}
+                            className="w-14 px-2 py-1 font-bold font-mono text-center bg-white dark:bg-slate-700 border border-slate-300 dark:border-slate-600 rounded-lg"
+                            min="1"
+                          />
+                        </div>
+                        <button
+                          onClick={() => handleRemoveMobileItem(m.id)}
+                          className="text-slate-400 hover:text-rose-600 p-1"
+                          title="Remove from Mobile Print Queue"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )
             ) : queue.length === 0 ? (
               <div className="h-full flex flex-col items-center justify-center text-slate-400 space-y-2">
                 <Tag className="w-8 h-8 opacity-40" />

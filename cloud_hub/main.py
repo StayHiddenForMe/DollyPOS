@@ -4,6 +4,7 @@ from datetime import datetime, timedelta
 from typing import Optional, Dict, Any, List
 from fastapi import FastAPI, HTTPException, Depends, Query, status, Response
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.gzip import GZipMiddleware
 from pydantic import BaseModel
 from sqlalchemy import create_engine, Column, Integer, String, Text, Boolean, DateTime, Float, text, or_, func
 from sqlalchemy.orm import declarative_base, sessionmaker, Session
@@ -36,6 +37,7 @@ class HubStore(Base):
     mobile = Column(String(20), nullable=True)
     address = Column(Text, nullable=True)
     upi_id = Column(String(100), nullable=True)
+    lan_url = Column(String(255), nullable=True)
     is_online = Column(Boolean, default=False)
     last_seen_at = Column(DateTime, nullable=True)
     created_at = Column(DateTime, default=datetime.utcnow)
@@ -92,6 +94,36 @@ class HubPendingProduct(Base):
     mrp = Column(Float, nullable=True)
     stock_quantity = Column(Integer, default=1)
     min_stock_alert = Column(Integer, default=3)
+    extra_json = Column(Text, nullable=True)
+    synced_to_pos = Column(Boolean, default=False)
+    created_at = Column(DateTime, default=datetime.utcnow)
+
+class HubPendingProductUpdate(Base):
+    __tablename__ = "hub_pending_product_updates"
+
+    id = Column(Integer, primary_key=True, index=True)
+    store_token = Column(String(50), index=True, nullable=False)
+    product_id = Column(Integer, nullable=True)
+    product_barcode = Column(String(100), nullable=True)
+    product_name = Column(String(200), nullable=True)
+    updates_json = Column(Text, nullable=False)
+    synced_to_pos = Column(Boolean, default=False)
+    created_at = Column(DateTime, default=datetime.utcnow)
+
+class HubPendingPrintJob(Base):
+    __tablename__ = "hub_pending_print_jobs"
+
+    id = Column(Integer, primary_key=True, index=True)
+    store_token = Column(String(50), index=True, nullable=False)
+    product_id = Column(Integer, nullable=True)
+    product_name = Column(String(200), nullable=False)
+    barcode = Column(String(100), nullable=False)
+    size = Column(String(50), nullable=True)
+    color = Column(String(50), nullable=True)
+    fabric = Column(String(100), nullable=True)
+    mrp = Column(Float, default=0.0)
+    selling_price = Column(Float, default=0.0)
+    copies = Column(Integer, default=1)
     synced_to_pos = Column(Boolean, default=False)
     created_at = Column(DateTime, default=datetime.utcnow)
 
@@ -132,6 +164,7 @@ class HubPendingVendorPayment(Base):
     reference_no = Column(String(100), nullable=True)
     notes = Column(Text, nullable=True)
     payment_type = Column(String(20), default="ADVANCE")
+    payment_date = Column(String(20), nullable=True)
     synced_to_pos = Column(Boolean, default=False)
     created_at = Column(DateTime, default=datetime.utcnow)
 
@@ -169,6 +202,9 @@ try:
         conn.execute(text("ALTER TABLE hub_pending_vendor_payments ADD COLUMN IF NOT EXISTS vendor_name VARCHAR(100)"))
         conn.execute(text("ALTER TABLE hub_pending_vendor_payments ADD COLUMN IF NOT EXISTS vendor_phone VARCHAR(20)"))
         conn.execute(text("ALTER TABLE hub_pending_vendor_payments ADD COLUMN IF NOT EXISTS payment_type VARCHAR(20) DEFAULT 'ADVANCE'"))
+        conn.execute(text("ALTER TABLE hub_pending_products ADD COLUMN IF NOT EXISTS extra_json TEXT"))
+        conn.execute(text("ALTER TABLE hub_stores ADD COLUMN IF NOT EXISTS lan_url VARCHAR(255)"))
+        conn.execute(text("ALTER TABLE hub_pending_vendor_payments ADD COLUMN IF NOT EXISTS payment_date VARCHAR(20)"))
         conn.commit()
 except Exception:
     pass
@@ -223,6 +259,7 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+app.add_middleware(GZipMiddleware, minimum_size=1000)
 
 # -------------------------------------------------------------
 # Request Schemas
@@ -236,6 +273,7 @@ class SyncPayload(BaseModel):
     mobile: Optional[str] = None
     address: Optional[str] = None
     upi_id: Optional[str] = None
+    lan_url: Optional[str] = None
     overview: Optional[Dict[str, Any]] = None
     snapshots: Optional[Dict[str, Any]] = None
     inventory: Optional[Dict[str, Any]] = None
@@ -261,16 +299,72 @@ class PairStoreRequest(BaseModel):
 
 class DemandStatusUpdatePayload(BaseModel):
     status: str
+    item_description: Optional[str] = None
+    customer_phone: Optional[str] = None
+
+class HubVariantInput(BaseModel):
+    size: Optional[str] = None
+    color: Optional[str] = None
+    quantity: int = 1
+    speed_dial_code: Optional[str] = None
 
 class MobileProductCreatePayload(BaseModel):
     name: str
     barcode: Optional[str] = None
     category_id: Optional[int] = None
+    subcategory_id: Optional[int] = None
+    size: Optional[str] = None
+    color: Optional[str] = None
+    fabric: Optional[str] = None
+    season: Optional[str] = None
+    gst_percent: float = 0.0
     purchase_price: float = 0.0
+    transportation_cost: float = 0.0
     selling_price: float = 0.0
     mrp: Optional[float] = None
     stock_quantity: int = 1
     min_stock_alert: int = 3
+    vendor_code: Optional[str] = None
+    speed_dial_code: Optional[str] = None
+    variants: Optional[List[HubVariantInput]] = None
+    send_to_queue: bool = False
+    queue_copies: Optional[int] = None
+
+class MobileProductUpdatePayload(BaseModel):
+    name: Optional[str] = None
+    barcode: Optional[str] = None
+    category_id: Optional[int] = None
+    subcategory_id: Optional[int] = None
+    size: Optional[str] = None
+    color: Optional[str] = None
+    fabric: Optional[str] = None
+    season: Optional[str] = None
+    gst_percent: Optional[float] = None
+    purchase_price: Optional[float] = None
+    transportation_cost: Optional[float] = None
+    selling_price: Optional[float] = None
+    mrp: Optional[float] = None
+    stock_quantity: Optional[int] = None
+    add_stock_qty: Optional[int] = None
+    min_stock_alert: Optional[int] = None
+    vendor_code: Optional[str] = None
+    speed_dial_code: Optional[str] = None
+    send_to_queue: bool = False
+    queue_copies: Optional[int] = None
+
+class HubPrintJobAddPayload(BaseModel):
+    product_id: Optional[int] = None
+    barcode: Optional[str] = None
+    product_name: Optional[str] = None
+    size: Optional[str] = None
+    color: Optional[str] = None
+    fabric: Optional[str] = None
+    mrp: Optional[float] = 0.0
+    selling_price: Optional[float] = 0.0
+    copies: int = 1
+
+class HubPrintJobUpdatePayload(BaseModel):
+    copies: int
 
 class VendorCreatePayload(BaseModel):
     name: str
@@ -315,6 +409,7 @@ class VendorPaymentPayload(BaseModel):
     vendor_name: Optional[str] = None
     vendor_phone: Optional[str] = None
     payment_type: Optional[str] = "ADVANCE"
+    payment_date: Optional[str] = None
 
 # -------------------------------------------------------------
 # API Endpoints
@@ -348,6 +443,7 @@ def sync_from_desktop_pos(payload: SyncPayload, db: Session = Depends(get_db)):
             mobile=payload.mobile,
             address=payload.address,
             upi_id=payload.upi_id,
+            lan_url=payload.lan_url,
             is_online=True,
             last_seen_at=now
         )
@@ -358,6 +454,8 @@ def sync_from_desktop_pos(payload: SyncPayload, db: Session = Depends(get_db)):
         store.mobile = payload.mobile
         store.address = payload.address
         store.upi_id = payload.upi_id
+        if payload.lan_url:
+            store.lan_url = payload.lan_url
         store.is_online = True
         store.last_seen_at = now
 
@@ -465,6 +563,14 @@ def sync_from_desktop_pos(payload: SyncPayload, db: Session = Depends(get_db)):
             cat_record.updated_at = now
 
     if payload.vendors is not None:
+        try:
+            db.query(HubPendingVendorUpdate).filter(
+                HubPendingVendorUpdate.store_token == token,
+                HubPendingVendorUpdate.synced_to_pos == True
+            ).delete(synchronize_session=False)
+            db.commit()
+        except Exception:
+            pass
         # Merge incoming desktop vendors with any pending vendors created from mobile
         v_list = list(payload.vendors or [])
         existing_phones = {str(v.get("phone", "")).strip() for v in v_list if v.get("phone")}
@@ -513,8 +619,12 @@ def sync_from_desktop_pos(payload: SyncPayload, db: Session = Depends(get_db)):
             v_record.updated_at = now
 
     if payload.demands is not None:
-        # Purge obsolete mutations that were already synced to POS in previous cycles
+        # Purge already-synced mobile demands & mutations so Desktop POS stays authoritative for status/deletions
         try:
+            db.query(HubDemand).filter(
+                HubDemand.store_token == token,
+                HubDemand.synced_to_pos == True
+            ).delete(synchronize_session=False)
             db.query(HubDemandMutation).filter(
                 HubDemandMutation.store_token == token,
                 HubDemandMutation.synced_to_pos == True
@@ -590,6 +700,10 @@ def sync_from_desktop_pos(payload: SyncPayload, db: Session = Depends(get_db)):
 
     products_to_deliver = []
     for p in unsynced_prods:
+        try:
+            extra_d = json.loads(p.extra_json) if p.extra_json else {}
+        except Exception:
+            extra_d = {}
         products_to_deliver.append({
             "id": p.id,
             "name": p.name,
@@ -600,8 +714,48 @@ def sync_from_desktop_pos(payload: SyncPayload, db: Session = Depends(get_db)):
             "mrp": p.mrp,
             "stock_quantity": p.stock_quantity,
             "min_stock_alert": p.min_stock_alert,
+            "extra": extra_d,
         })
         p.synced_to_pos = True
+
+    unsynced_prod_updates = db.query(HubPendingProductUpdate).filter(
+        HubPendingProductUpdate.store_token == token,
+        HubPendingProductUpdate.synced_to_pos == False
+    ).all()
+    product_updates_to_deliver = []
+    for pu in unsynced_prod_updates:
+        try:
+            u_dict = json.loads(pu.updates_json)
+        except Exception:
+            u_dict = {}
+        product_updates_to_deliver.append({
+            "id": pu.id,
+            "product_id": pu.product_id,
+            "product_barcode": pu.product_barcode,
+            "product_name": pu.product_name,
+            "updates": u_dict,
+        })
+        pu.synced_to_pos = True
+
+    unsynced_print_jobs = db.query(HubPendingPrintJob).filter(
+        HubPendingPrintJob.store_token == token,
+        HubPendingPrintJob.synced_to_pos == False
+    ).all()
+    print_jobs_to_deliver = []
+    for pj in unsynced_print_jobs:
+        print_jobs_to_deliver.append({
+            "id": pj.id,
+            "product_id": pj.product_id,
+            "product_name": pj.product_name,
+            "barcode": pj.barcode,
+            "size": pj.size,
+            "color": pj.color,
+            "fabric": pj.fabric,
+            "mrp": pj.mrp,
+            "selling_price": pj.selling_price,
+            "copies": pj.copies,
+        })
+        pj.synced_to_pos = True
 
     # 8. Fetch unsynced demand mutations (status updates & deletions from mobile)
     unsynced_mutations = db.query(HubDemandMutation).filter(
@@ -691,22 +845,35 @@ def sync_from_desktop_pos(payload: SyncPayload, db: Session = Depends(get_db)):
             "payment_mode": pvp.payment_mode,
             "reference_no": pvp.reference_no,
             "notes": pvp.notes,
-            "payment_type": getattr(pvp, "payment_type", "ADVANCE") or "ADVANCE"
+            "payment_type": getattr(pvp, "payment_type", "ADVANCE") or "ADVANCE",
+            "payment_date": getattr(pvp, "payment_date", None)
         })
         pvp.synced_to_pos = True
 
     db.commit()
 
+    present_types = {
+        r[0]
+        for r in db.query(HubStoreData.data_type).filter(
+            HubStoreData.store_token == token,
+            HubStoreData.data_type.in_(["INVENTORY", "VENDORS", "DEMANDS"])
+        ).all()
+    }
+    needs_full_sync = not {"INVENTORY", "VENDORS", "DEMANDS"}.issubset(present_types)
+
     return {
         "status": "success",
         "store_token": token,
+        "needs_full_sync": needs_full_sync,
         "message": "Store data successfully synced to Cloud Hub.",
         "pending_demands": demands_to_deliver,
         "pending_products": products_to_deliver,
         "pending_demand_mutations": mutations_to_deliver,
         "pending_vendors": vendors_to_deliver,
         "pending_vendor_updates": vendor_updates_to_deliver,
-        "pending_vendor_payments": vendor_pmts_to_deliver
+        "pending_vendor_payments": vendor_pmts_to_deliver,
+        "pending_product_updates": product_updates_to_deliver,
+        "pending_print_jobs": print_jobs_to_deliver
     }
 
 @app.post("/api/v1/hub/pair")
@@ -732,6 +899,7 @@ def pair_store_mobile(payload: PairStoreRequest, db: Session = Depends(get_db)):
         "tagline": store.tagline,
         "address": store.address,
         "mobile": store.mobile,
+        "lan_url": getattr(store, "lan_url", None),
         "is_pos_online": is_online,
         "last_seen_at": store.last_seen_at.isoformat() if store.last_seen_at else None
     }
@@ -876,6 +1044,7 @@ def get_store_inventory_for_mobile(
     search: Optional[str] = None,
     category_id: Optional[int] = None,
     low_stock_only: bool = False,
+    sort_by: str = "NEWEST",
     page: int = 1,
     limit: int = 50,
     db: Session = Depends(get_db)
@@ -908,7 +1077,16 @@ def get_store_inventory_for_mobile(
     # Filtering
     if search and search.strip():
         s = search.strip().lower()
-        prods = [p for p in prods if s in str(p.get("name", "")).lower() or s in str(p.get("barcode", "")).lower()]
+        prods = [
+            p for p in prods
+            if s in str(p.get("name", "")).lower()
+            or s in str(p.get("barcode", "")).lower()
+            or s in str(p.get("fabric", "")).lower()
+            or s in str(p.get("size", "")).lower()
+            or s in str(p.get("color", "")).lower()
+            or s in str(p.get("speed_dial_code", "")).lower()
+            or s in str(p.get("vendor_code", "")).lower()
+        ]
 
     if category_id:
         prods = [p for p in prods if p.get("category_id") == category_id]
@@ -918,6 +1096,20 @@ def get_store_inventory_for_mobile(
             p for p in prods
             if p.get("is_low_stock") is True or (p.get("current_stock", 0) <= p.get("min_stock", 3))
         ]
+
+    sort_u = (sort_by or "NEWEST").upper()
+    if sort_u == "NAME_ASC":
+        prods = sorted(prods, key=lambda x: str(x.get("name", "")).lower())
+    elif sort_u == "NAME_DESC":
+        prods = sorted(prods, key=lambda x: str(x.get("name", "")).lower(), reverse=True)
+    elif sort_u == "STOCK_LOW":
+        prods = sorted(prods, key=lambda x: int(x.get("current_stock", 0) or 0))
+    elif sort_u == "PRICE_ASC":
+        prods = sorted(prods, key=lambda x: float(x.get("selling_price", 0) or 0))
+    elif sort_u == "PRICE_DESC":
+        prods = sorted(prods, key=lambda x: float(x.get("selling_price", 0) or 0), reverse=True)
+    else:
+        prods = sorted(prods, key=lambda x: int(x.get("id", 0) or 0), reverse=True)
 
     total_count = len(prods)
     offset = (page - 1) * limit
@@ -1000,6 +1192,8 @@ def check_store_has_pending(
         or db.query(HubDemand.id).filter(HubDemand.store_token == t_clean, HubDemand.synced_to_pos == False).first() is not None
         or db.query(HubDemandMutation.id).filter(HubDemandMutation.store_token == t_clean, HubDemandMutation.synced_to_pos == False).first() is not None
         or db.query(HubPendingProduct.id).filter(HubPendingProduct.store_token == t_clean, HubPendingProduct.synced_to_pos == False).first() is not None
+        or db.query(HubPendingProductUpdate.id).filter(HubPendingProductUpdate.store_token == t_clean, HubPendingProductUpdate.synced_to_pos == False).first() is not None
+        or db.query(HubPendingPrintJob.id).filter(HubPendingPrintJob.store_token == t_clean, HubPendingPrintJob.synced_to_pos == False).first() is not None
     )
     return {"has_pending": bool(has_pending)}
 
@@ -1337,6 +1531,7 @@ def get_store_status_for_mobile(token: str, db: Session = Depends(get_db)):
     return {
         "store_token": store.store_token,
         "shop_name": store.shop_name,
+        "lan_url": getattr(store, "lan_url", None),
         "is_pos_online": is_online,
         "last_seen_at": store.last_seen_at.isoformat() if store.last_seen_at else None
     }
@@ -1363,9 +1558,10 @@ def get_store_demands_for_mobile(
         except Exception:
             desktop_demands = []
 
-    # 2. Fetch mobile-created demands
+    # 2. Fetch only unsynced mobile-created demands (synced ones are now authoritative in desktop_demands)
     mobile_demands = db.query(HubDemand).filter(
-        HubDemand.store_token == t_clean
+        HubDemand.store_token == t_clean,
+        HubDemand.synced_to_pos == False
     ).order_by(HubDemand.created_at.desc()).limit(100).all()
 
     desktop_map = {}
@@ -1383,6 +1579,7 @@ def get_store_demands_for_mobile(
         if not cur_status:
             cur_status = "PENDING_PROCUREMENT"
         unique_dem_id = d.id if d.id >= 100000 else 100000 + d.id
+        ist_dt = (d.created_at + timedelta(hours=5, minutes=30)) if d.created_at else None
         items.append({
             "id": unique_dem_id,
             "item_description": d.item_description,
@@ -1394,13 +1591,18 @@ def get_store_demands_for_mobile(
             "request_count": d.request_count,
             "urgency": "NORMAL",
             "status": cur_status,
-            "notes": d.notes,
-            "created_at": d.created_at.isoformat() if d.created_at else None
+            "notes": (d.notes or "").replace("Logged remotely from Dolly POS Mobile App", "").strip() or None,
+            "source": "MOBILE",
+            "created_at": ist_dt.strftime("%d %b, %I:%M %p") if ist_dt else None
         })
 
     for dd in desktop_demands:
         key = (dd.get("item_description", "").strip().lower(), (dd.get("customer_phone") or "").strip())
         if key not in seen_keys:
+            if isinstance(dd.get("notes"), str):
+                dd["notes"] = dd["notes"].replace("Logged remotely from Dolly POS Mobile App", "").strip() or None
+            if not dd.get("source"):
+                dd["source"] = "DESKTOP"
             items.append(dd)
             seen_keys.add(key)
 
@@ -1431,7 +1633,7 @@ def create_store_demand_from_mobile(
         customer_phone=payload.customer_phone,
         request_count=payload.request_count or 1,
         status="PENDING_PROCUREMENT",
-        notes=payload.notes or "Logged remotely from Dolly POS Mobile App",
+        notes=(payload.notes.strip() if payload.notes else None),
         synced_to_pos=False
     )
     db.add(demand)
@@ -1463,13 +1665,14 @@ def update_store_demand_status(
     else:
         new_status = raw_status
 
-    target_desc = None
-    target_phone = None
+    target_desc = (payload.item_description or "").strip() or None
+    target_phone = (payload.customer_phone or "").strip() or None
+    cand_ids = [demand_id, demand_id - 100000] if demand_id >= 100000 else [demand_id]
 
     # 1. Update in mobile demands table if present
     d = db.query(HubDemand).filter(
         HubDemand.store_token == t_clean,
-        HubDemand.id == demand_id
+        HubDemand.id.in_(cand_ids)
     ).first()
     if d:
         d.status = new_status
@@ -1514,18 +1717,21 @@ def update_store_demand_status(
 def delete_store_demand(
     token: str,
     demand_id: int,
+    item_description: Optional[str] = None,
+    customer_phone: Optional[str] = None,
     db: Session = Depends(get_db)
 ):
     """Deletes a customer demand entry from the Cloud Hub and queues deletion for POS."""
     t_clean = token.strip().upper()
 
-    target_desc = None
-    target_phone = None
+    target_desc = (item_description or "").strip() or None
+    target_phone = (customer_phone or "").strip() or None
+    cand_ids = [demand_id, demand_id - 100000] if demand_id >= 100000 else [demand_id]
 
     # 1. Delete from mobile demands
     hd = db.query(HubDemand).filter(
         HubDemand.store_token == t_clean,
-        HubDemand.id == demand_id
+        HubDemand.id.in_(cand_ids)
     ).first()
     if hd:
         target_desc = hd.item_description
@@ -1696,9 +1902,10 @@ def get_store_vendors_for_mobile(
             if pv.bank_holder_name and not existing.get("bank_holder_name"):
                 existing["bank_holder_name"] = pv.bank_holder_name
 
-    # Apply any pending vendor updates on the fly so UI always has latest UPI / bank details
+    # Apply only unsynced pending vendor updates on the fly so stale history never overwrites laptop clears
     pending_updates = db.query(HubPendingVendorUpdate).filter(
-        HubPendingVendorUpdate.store_token == t_clean
+        HubPendingVendorUpdate.store_token == t_clean,
+        HubPendingVendorUpdate.synced_to_pos == False
     ).all()
     for pu in pending_updates:
         try:
@@ -1711,8 +1918,12 @@ def get_store_vendors_for_mobile(
             match_phone = (pu.vendor_phone and str(v.get("phone", "")).strip() == pu.vendor_phone.strip())
             if match_id or match_name or match_phone:
                 for k, val in up_dict.items():
-                    if val is not None:
-                        v[k] = val
+                    if k in ["name", "phone"]:
+                        if isinstance(val, str) and val.strip():
+                            v[k] = val.strip()
+                    else:
+                        cleaned = val.strip() if isinstance(val, str) else val
+                        v[k] = cleaned if cleaned != "" else None
 
     if search and search.strip():
         s = search.strip().lower()
@@ -1820,12 +2031,25 @@ def update_store_vendor_from_mobile(
 ):
     """Updates vendor bank details and information from mobile and queues for POS sync."""
     t_clean = token.strip().upper()
-    updates = {k: v for k, v in payload.model_dump(exclude_unset=True).items() if v is not None}
+    raw_updates = payload.model_dump(exclude_unset=True)
+    updates = {}
+    for k, v in raw_updates.items():
+        if k in ["name", "phone"]:
+            if isinstance(v, str) and v.strip():
+                updates[k] = v.strip()
+        elif v is None:
+            updates[k] = None
+        elif isinstance(v, str):
+            updates[k] = v.strip() if v.strip() != "" else None
+        else:
+            updates[k] = v
+
+    cand_v_ids = [vendor_id, vendor_id - 100000] if vendor_id >= 100000 else [vendor_id]
 
     # 1. Update in HubPendingVendor if present
     pv = db.query(HubPendingVendor).filter(
         HubPendingVendor.store_token == t_clean,
-        HubPendingVendor.id == vendor_id
+        HubPendingVendor.id.in_(cand_v_ids)
     ).first()
     v_name = None
     v_phone = None
@@ -1963,6 +2187,7 @@ def record_store_vendor_payment_from_mobile(
         reference_no=payload.reference_no,
         notes=payload.notes,
         payment_type=p_type,
+        payment_date=payload.payment_date,
         synced_to_pos=False
     )
     db.add(pvp)
@@ -2057,16 +2282,30 @@ def get_store_vendor_ledger_for_mobile(
         })
     return entries
 
+def _hub_next_mobile_barcode(existing_barcodes: set) -> str:
+    ist_now = datetime.utcnow() + timedelta(hours=5, minutes=30)
+    prefix = f"890{ist_now.strftime('%y%m%d')}"
+    used = set()
+    for code in existing_barcodes:
+        if code and len(code) == 12 and code.startswith(prefix) and code[9:12].isdigit():
+            used.add(int(code[9:12]))
+    for s in list(range(501, 1000)) + list(range(1, 501)):
+        if s not in used:
+            cand = f"{prefix}{s:03d}"
+            existing_barcodes.add(cand)
+            return cand
+    cand = f"{prefix}{int(ist_now.timestamp()) % 900 + 501}"
+    existing_barcodes.add(cand)
+    return cand
+
+
 @app.post("/api/v1/hub/stores/{token}/inventory")
 def add_product_to_store_inventory(
     token: str,
     payload: MobileProductCreatePayload,
     db: Session = Depends(get_db)
 ):
-    """
-    Adds a new product remotely from mobile app.
-    Queues into HubPendingProduct for desktop sync and injects into live inventory cache immediately.
-    """
+    """Adds single or multi-size products from mobile app to Cloud Hub and queues for Laptop POS sync."""
     t_clean = token.strip().upper()
     store = db.query(HubStore).filter(HubStore.store_token == t_clean).first()
     if not store:
@@ -2076,70 +2315,265 @@ def add_product_to_store_inventory(
     if not name_clean:
         raise HTTPException(status_code=400, detail="Product name is required")
 
-    barcode = (payload.barcode or "").strip()
-    if not barcode:
-        barcode = f"890{int(datetime.utcnow().timestamp()) % 100000000:08d}99"
-
-    mrp_val = float(payload.mrp) if payload.mrp and payload.mrp > 0 else float(payload.selling_price)
-
-    # 1. Queue for desktop sync
-    pending_p = HubPendingProduct(
-        store_token=t_clean,
-        name=name_clean,
-        barcode=barcode,
-        category_id=payload.category_id,
-        purchase_price=float(payload.purchase_price),
-        selling_price=float(payload.selling_price),
-        mrp=mrp_val,
-        stock_quantity=int(payload.stock_quantity),
-        min_stock_alert=int(payload.min_stock_alert),
-        synced_to_pos=False
-    )
-    db.add(pending_p)
-    db.commit()
-    db.refresh(pending_p)
-
-    # 2. Inject immediately into cached inventory data for 24/7 mobile access
     inv_record = db.query(HubStoreData).filter(
         HubStoreData.store_token == t_clean,
         HubStoreData.data_type == "INVENTORY"
     ).first()
+    inv_data = {"total_count": 0, "products": []}
+    if inv_record and inv_record.data_json:
+        try:
+            inv_data = json.loads(inv_record.data_json)
+        except Exception:
+            inv_data = {"total_count": 0, "products": []}
+    prods = list(inv_data.get("products", []))
+    known_barcodes = {str(p.get("barcode", "")).strip() for p in prods if p.get("barcode")}
+    for pp in db.query(HubPendingProduct.barcode).filter(HubPendingProduct.store_token == t_clean).all():
+        if pp[0]:
+            known_barcodes.add(str(pp[0]).strip())
+
+    mrp_val = float(payload.mrp) if payload.mrp and payload.mrp > 0 else float(payload.selling_price)
+    variant_rows = payload.variants if payload.variants and len(payload.variants) > 0 else [
+        HubVariantInput(size=payload.size, color=payload.color, quantity=int(payload.stock_quantity or 1), speed_dial_code=payload.speed_dial_code)
+    ]
+
+    created_items = []
+    for idx, v in enumerate(variant_rows):
+        bc = (payload.barcode or "").strip() if idx == 0 else ""
+        if not bc or bc in known_barcodes:
+            if bc and len(variant_rows) == 1 and bc in known_barcodes:
+                raise HTTPException(status_code=400, detail=f"Barcode '{bc}' already exists in inventory.")
+            bc = _hub_next_mobile_barcode(known_barcodes)
+        else:
+            known_barcodes.add(bc)
+
+        qty_v = max(0, int(v.quantity if v.quantity is not None else payload.stock_quantity))
+        extra_meta = {
+            "subcategory_id": payload.subcategory_id,
+            "size": v.size,
+            "color": (v.color or payload.color),
+            "fabric": payload.fabric,
+            "season": payload.season,
+            "gst_percent": float(payload.gst_percent or 0.0),
+            "transportation_cost": float(payload.transportation_cost or 0.0),
+            "vendor_code": payload.vendor_code,
+            "speed_dial_code": (v.speed_dial_code or "").strip().upper() or None,
+            "send_to_queue": False,
+        }
+        pending_p = HubPendingProduct(
+            store_token=t_clean,
+            name=name_clean,
+            barcode=bc,
+            category_id=payload.category_id,
+            purchase_price=float(payload.purchase_price),
+            selling_price=float(payload.selling_price),
+            mrp=mrp_val,
+            stock_quantity=qty_v,
+            min_stock_alert=int(payload.min_stock_alert),
+            extra_json=json.dumps(extra_meta),
+            synced_to_pos=False
+        )
+        db.add(pending_p)
+        db.flush()
+
+        new_cache_item = {
+            "id": 900000 + pending_p.id,
+            "name": name_clean,
+            "barcode": bc,
+            "category": "General",
+            "category_id": payload.category_id,
+            "subcategory_id": payload.subcategory_id,
+            "size": v.size,
+            "color": v.color or payload.color,
+            "fabric": payload.fabric,
+            "season": payload.season,
+            "gst_percent": round(float(payload.gst_percent or 0.0), 2),
+            "transportation_cost": round(float(payload.transportation_cost or 0.0), 2),
+            "vendor_code": payload.vendor_code,
+            "is_speed_dial": bool(extra_meta["speed_dial_code"]),
+            "speed_dial_code": extra_meta["speed_dial_code"],
+            "current_stock": qty_v,
+            "selling_price": round(float(payload.selling_price), 2),
+            "mrp": round(mrp_val, 2),
+            "purchase_price": round(float(payload.purchase_price), 2),
+            "min_stock": int(payload.min_stock_alert),
+            "is_low_stock": qty_v <= int(payload.min_stock_alert),
+            "pending_sync": True,
+        }
+        prods.insert(0, new_cache_item)
+        created_items.append(new_cache_item)
+
+        if payload.send_to_queue:
+            q_copies = int(payload.queue_copies) if (payload.queue_copies and payload.queue_copies > 0 and len(variant_rows) == 1) else max(1, qty_v)
+            db.add(HubPendingPrintJob(
+                store_token=t_clean, product_id=new_cache_item["id"], product_name=name_clean,
+                barcode=bc, size=v.size, color=v.color or payload.color, fabric=payload.fabric,
+                mrp=mrp_val, selling_price=float(payload.selling_price), copies=q_copies, synced_to_pos=False
+            ))
+
+    inv_data["products"] = prods
+    inv_data["total_count"] = len(prods)
+    if not inv_record:
+        db.add(HubStoreData(store_token=t_clean, data_type="INVENTORY", data_json=json.dumps(inv_data)))
+    else:
+        inv_record.data_json = json.dumps(inv_data)
+    db.commit()
+
+    first_it = created_items[0]
+    return {
+        "success": True,
+        "message": f"Added {len(created_items)} item(s) to Cloud Hub! Syncs to Laptop POS automatically.",
+        "queued": bool(payload.send_to_queue),
+        "product": {
+            "id": first_it["id"],
+            "name": name_clean,
+            "barcode": first_it["barcode"],
+            "selling_price": payload.selling_price,
+            "stock_quantity": first_it["current_stock"],
+        },
+        "products": created_items,
+    }
+
+
+@app.put("/api/v1/hub/stores/{token}/inventory/{product_id}")
+def update_product_in_store_inventory(
+    token: str,
+    product_id: int,
+    payload: MobileProductUpdatePayload,
+    db: Session = Depends(get_db)
+):
+    """Updates product attributes/stock remotely and queues changes + print jobs for Laptop POS."""
+    t_clean = token.strip().upper()
+    updates = {k: v for k, v in payload.model_dump(exclude_unset=True).items() if v is not None}
+    send_to_queue = bool(updates.pop("send_to_queue", False))
+    queue_copies = updates.pop("queue_copies", None)
+    add_qty = int(updates.get("add_stock_qty") or 0)
+
+    inv_record = db.query(HubStoreData).filter(
+        HubStoreData.store_token == t_clean,
+        HubStoreData.data_type == "INVENTORY"
+    ).first()
+    target_barcode = payload.barcode
+    target_name = payload.name
+    matched_item = None
     if inv_record and inv_record.data_json:
         try:
             inv_data = json.loads(inv_record.data_json)
             prods = inv_data.get("products", [])
-            new_item = {
-                "id": pending_p.id,
-                "name": name_clean,
-                "barcode": barcode,
-                "category": "General",
-                "category_id": payload.category_id,
-                "current_stock": int(payload.stock_quantity),
-                "selling_price": round(float(payload.selling_price), 2),
-                "mrp": round(mrp_val, 2),
-                "purchase_price": round(float(payload.purchase_price), 2),
-                "min_stock": int(payload.min_stock_alert),
-                "is_low_stock": False
-            }
-            prods.insert(0, new_item)
+            for p in prods:
+                if p.get("id") == product_id or (target_barcode and p.get("barcode") == target_barcode):
+                    matched_item = p
+                    target_barcode = p.get("barcode") or target_barcode
+                    target_name = p.get("name") or target_name
+                    if add_qty > 0:
+                        p["current_stock"] = int(p.get("current_stock", 0) or 0) + add_qty
+                    elif "stock_quantity" in updates:
+                        p["current_stock"] = int(updates["stock_quantity"])
+                    for fk in ["name", "category_id", "subcategory_id", "size", "color", "fabric", "season", "gst_percent", "transportation_cost", "vendor_code", "selling_price", "mrp", "purchase_price", "speed_dial_code"]:
+                        if fk in updates:
+                            p[fk] = updates[fk]
+                    if "min_stock_alert" in updates:
+                        p["min_stock"] = int(updates["min_stock_alert"])
+                    if "speed_dial_code" in updates:
+                        p["is_speed_dial"] = bool(updates["speed_dial_code"])
+                    p["pending_sync"] = True
+                    break
             inv_data["products"] = prods
-            inv_data["total_count"] = len(prods)
             inv_record.data_json = json.dumps(inv_data)
-            db.commit()
         except Exception:
             pass
 
-    return {
-        "success": True,
-        "message": f"Product '{name_clean}' added successfully! Synced to Cloud Hub and queued for POS.",
-        "product": {
-            "id": pending_p.id,
-            "name": name_clean,
-            "barcode": barcode,
-            "selling_price": payload.selling_price,
-            "stock_quantity": payload.stock_quantity
+    db.add(HubPendingProductUpdate(
+        store_token=t_clean,
+        product_id=product_id,
+        product_barcode=target_barcode,
+        product_name=target_name,
+        updates_json=json.dumps(updates),
+        synced_to_pos=False
+    ))
+    if send_to_queue and (matched_item or target_barcode):
+        bc = (matched_item or {}).get("barcode") or target_barcode
+        nm = (matched_item or {}).get("name") or target_name or bc
+        copies_val = int(queue_copies) if (queue_copies and queue_copies > 0) else max(1, add_qty or int((matched_item or {}).get("current_stock", 1) or 1))
+        db.add(HubPendingPrintJob(
+            store_token=t_clean, product_id=product_id, product_name=nm, barcode=bc,
+            size=(matched_item or {}).get("size"), color=(matched_item or {}).get("color"),
+            fabric=(matched_item or {}).get("fabric"),
+            mrp=float((matched_item or {}).get("mrp") or (matched_item or {}).get("selling_price") or 0.0),
+            selling_price=float((matched_item or {}).get("selling_price") or 0.0),
+            copies=copies_val, synced_to_pos=False
+        ))
+    db.commit()
+    return {"success": True, "message": f"Updated '{target_name or 'product'}' and queued for POS sync."}
+
+
+@app.get("/api/v1/hub/stores/{token}/print-queue")
+def get_store_print_queue_from_hub(token: str, db: Session = Depends(get_db)):
+    t_clean = token.strip().upper()
+    rows = db.query(HubPendingPrintJob).filter(HubPendingPrintJob.store_token == t_clean).order_by(HubPendingPrintJob.created_at.desc()).all()
+    items = [
+        {
+            "id": r.id, "product_id": r.product_id, "product_name": r.product_name,
+            "barcode": r.barcode, "size": r.size, "color": r.color, "fabric": r.fabric,
+            "mrp": r.mrp, "selling_price": r.selling_price, "copies": r.copies,
+            "synced_to_pos": r.synced_to_pos, "created_at": r.created_at.isoformat() if r.created_at else None
         }
-    }
+        for r in rows
+    ]
+    return {"items": items, "total_copies": sum(r.copies for r in rows)}
+
+
+@app.post("/api/v1/hub/stores/{token}/print-queue")
+def add_store_print_job_to_hub(token: str, payload: HubPrintJobAddPayload, db: Session = Depends(get_db)):
+    t_clean = token.strip().upper()
+    bc = (payload.barcode or "").strip()
+    if not bc:
+        raise HTTPException(status_code=400, detail="Barcode required")
+    copies_val = max(1, int(payload.copies or 1))
+    existing = db.query(HubPendingPrintJob).filter(HubPendingPrintJob.store_token == t_clean, HubPendingPrintJob.barcode == bc).first()
+    if existing:
+        existing.copies = existing.copies + copies_val
+        existing.synced_to_pos = False
+        db.commit()
+        return {"status": "success", "id": existing.id, "copies": existing.copies}
+    job = HubPendingPrintJob(
+        store_token=t_clean, product_id=payload.product_id, product_name=(payload.product_name or bc).strip(),
+        barcode=bc, size=payload.size, color=payload.color, fabric=payload.fabric,
+        mrp=float(payload.mrp or payload.selling_price or 0.0),
+        selling_price=float(payload.selling_price or payload.mrp or 0.0),
+        copies=copies_val, synced_to_pos=False
+    )
+    db.add(job)
+    db.commit()
+    db.refresh(job)
+    return {"status": "success", "id": job.id, "copies": job.copies}
+
+
+@app.put("/api/v1/hub/stores/{token}/print-queue/{job_id}")
+def update_store_print_job_on_hub(token: str, job_id: int, payload: HubPrintJobUpdatePayload, db: Session = Depends(get_db)):
+    t_clean = token.strip().upper()
+    job = db.query(HubPendingPrintJob).filter(HubPendingPrintJob.store_token == t_clean, HubPendingPrintJob.id == job_id).first()
+    if not job:
+        raise HTTPException(status_code=404, detail="Print job not found")
+    job.copies = max(1, int(payload.copies or 1))
+    job.synced_to_pos = False
+    db.commit()
+    return {"status": "success", "copies": job.copies}
+
+
+@app.delete("/api/v1/hub/stores/{token}/print-queue/{job_id}")
+def delete_store_print_job_from_hub(token: str, job_id: int, db: Session = Depends(get_db)):
+    t_clean = token.strip().upper()
+    db.query(HubPendingPrintJob).filter(HubPendingPrintJob.store_token == t_clean, HubPendingPrintJob.id == job_id).delete()
+    db.commit()
+    return {"status": "success"}
+
+
+@app.delete("/api/v1/hub/stores/{token}/print-queue")
+def clear_store_print_queue_on_hub(token: str, db: Session = Depends(get_db)):
+    t_clean = token.strip().upper()
+    db.query(HubPendingPrintJob).filter(HubPendingPrintJob.store_token == t_clean).delete()
+    db.commit()
+    return {"status": "success"}
 
 
 @app.get("/api/v1/hub/version/check")

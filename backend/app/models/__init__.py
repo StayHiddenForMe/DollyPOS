@@ -16,6 +16,7 @@ from app.models.lost_demand import LostDemand, LostDemandStatus, LostDemandUrgen
 from app.models.inventory_movement import InventoryMovement, MovementType
 from app.models.inventory_snapshot import InventorySnapshot
 from app.models.financial_year import FinancialYear, FixedAsset, CapitalTransaction, CapitalTransactionType
+from app.models.mobile_print_queue import MobilePrintQueueItem
 
 __all__ = [
     "Base",
@@ -39,5 +40,6 @@ __all__ = [
     "FinancialYear",
     "FixedAsset",
     "CapitalTransaction",
-    "CapitalTransactionType"
+    "CapitalTransactionType",
+    "MobilePrintQueueItem"
 ]

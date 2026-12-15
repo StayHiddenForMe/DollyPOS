@@ -103,18 +103,38 @@ export interface KhataResponse {
   customers: KhataCustomer[];
 }
 
+export type InventorySortBy = 'NEWEST' | 'NAME_ASC' | 'NAME_DESC' | 'STOCK_LOW' | 'PRICE_ASC' | 'PRICE_DESC';
+
+export interface SubcategoryItem {
+  id: number;
+  name: string;
+}
+
 export interface InventoryItem {
   id: number;
   name: string;
   barcode: string;
   category: string;
   category_id?: number;
+  subcategory_id?: number;
+  subcategory_name?: string;
+  size?: string;
+  color?: string;
+  fabric?: string;
+  season?: string;
+  gst_percent?: number;
+  transportation_cost?: number;
+  vendor_code?: string;
+  is_speed_dial?: boolean;
+  speed_dial_code?: string;
   current_stock: number;
   selling_price: number;
   mrp: number;
   purchase_price: number;
   min_stock: number;
   is_low_stock: boolean;
+  created_at?: string;
+  pending_sync?: boolean;
 }
 
 export interface InventoryResponse {
@@ -128,6 +148,22 @@ export interface InventoryResponse {
 export interface CategoryItem {
   id: number;
   name: string;
+  subcategories?: SubcategoryItem[];
+}
+
+export interface MobilePrintQueueItem {
+  id: number;
+  product_id?: number;
+  product_name: string;
+  barcode: string;
+  size?: string;
+  color?: string;
+  fabric?: string;
+  mrp: number;
+  selling_price: number;
+  copies: number;
+  synced_to_pos?: boolean;
+  created_at?: string;
 }
 
 export interface NetworkInfo {
@@ -175,6 +211,7 @@ export interface DemandItem {
   urgency: 'NORMAL' | 'HIGH' | 'URGENT';
   status: 'PENDING_PROCUREMENT' | 'ORDERED_WITH_VENDOR' | 'FULFILLED';
   notes?: string;
+  source?: 'MOBILE' | 'DESKTOP';
   created_at: string;
 }
 

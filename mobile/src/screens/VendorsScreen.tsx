@@ -7,13 +7,11 @@ import {
   TextInput,
   TouchableOpacity,
   ActivityIndicator,
-  Modal,
   ScrollView,
   Alert,
   Linking,
-  KeyboardAvoidingView,
-  Platform,
 } from 'react-native';
+import { useFocusEffect } from '@react-navigation/native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as Clipboard from 'expo-clipboard';
@@ -34,20 +32,51 @@ import {
   ExternalLink,
   ChevronRight,
   ArrowUpRight,
+  Camera,
+  Calendar,
+  IndianRupee,
+  Check,
 } from 'lucide-react-native';
 import { Header } from '../components/Header';
+import { ResponsiveModalShell } from '../components/ResponsiveModalShell';
+import { BarcodeScannerModal } from '../components/BarcodeScannerModal';
 import { api } from '../services/api';
 import { useTheme } from '../context/ThemeContext';
 import { useConnection } from '../context/ConnectionContext';
 import { Vendor, VendorLedgerEntry } from '../types';
 import { formatINR } from '../utils/formatters';
 
+const getTodayDateStr = (): string => {
+  const d = new Date();
+  const yyyy = d.getFullYear();
+  const mm = String(d.getMonth() + 1).padStart(2, '0');
+  const dd = String(d.getDate()).padStart(2, '0');
+  return `${yyyy}-${mm}-${dd}`;
+};
+
+const extractUpiId = (rawCode: string): string => {
+  const trimmed = (rawCode || '').trim();
+  if (!trimmed) return '';
+  if (trimmed.toLowerCase().startsWith('upi://')) {
+    const match = trimmed.match(/[?&]pa=([^&]+)/i);
+    if (match && match[1]) {
+      try {
+        return decodeURIComponent(match[1]).trim();
+      } catch {
+        return match[1].trim();
+      }
+    }
+  }
+  const vpaMatch = trimmed.match(/[a-zA-Z0-9._-]+@[a-zA-Z0-9.-]+/);
+  return vpaMatch ? vpaMatch[0].trim() : trimmed;
+};
+
 type FilterTab = 'ALL' | 'PENDING' | 'SETTLED';
 
 export const VendorsScreen: React.FC = () => {
   const insets = useSafeAreaInsets();
   const { colors: themeColors, isDark } = useTheme();
-  const { activeStore } = useConnection();
+  const { activeStore, transportMode } = useConnection();
 
   const [vendors, setVendors] = useState<Vendor[]>([]);
   const [totalDues, setTotalDues] = useState<number>(0);
@@ -85,6 +114,20 @@ export const VendorsScreen: React.FC = () => {
   const [showEditModal, setShowEditModal] = useState<boolean>(false);
   const [editVendor, setEditVendor] = useState<Vendor | null>(null);
   const [isSubmittingEdit, setIsSubmittingEdit] = useState<boolean>(false);
+
+  // Payment / Dues Entry Modal
+  const [showPaymentModal, setShowPaymentModal] = useState<boolean>(false);
+  const [paymentVendor, setPaymentVendor] = useState<Vendor | null>(null);
+  const [pmtType, setPmtType] = useState<'ADVANCE' | 'DUE'>('ADVANCE');
+  const [pmtAmount, setPmtAmount] = useState<string>('');
+  const [pmtDate, setPmtDate] = useState<string>(getTodayDateStr());
+  const [pmtMode, setPmtMode] = useState<'UPI' | 'CASH' | 'BANK_TRANSFER'>('UPI');
+  const [pmtNote, setPmtNote] = useState<string>('');
+  const [isSubmittingPayment, setIsSubmittingPayment] = useState<boolean>(false);
+
+  // UPI QR Camera Scanner
+  const [scanUpiMode, setScanUpiMode] = useState<'ADD' | 'EDIT' | 'QUICK_PAY' | null>(null);
+  const [quickPayVendor, setQuickPayVendor] = useState<Vendor | null>(null);
 
   const styles = useMemo(() => createStyles(themeColors, isDark), [themeColors, isDark]);
 
@@ -142,13 +185,20 @@ export const VendorsScreen: React.FC = () => {
     fetchVendors('');
   }, [fetchVendors]);
 
-  // Auto-sync after 180s (3 min) if Vendors screen is open continuously
+  useFocusEffect(
+    useCallback(() => {
+      fetchVendors(search.trim());
+    }, [fetchVendors, search])
+  );
+
+  // Fast 20s live refresh on Shop Wi-Fi LAN; 180s on Cloud Hub
   useEffect(() => {
+    const intervalMs = transportMode === 'WIFI_LAN' ? 20000 : 180000;
     const timer = setInterval(() => {
       fetchVendors(search.trim());
-    }, 180000);
+    }, intervalMs);
     return () => clearInterval(timer);
-  }, [fetchVendors, search]);
+  }, [fetchVendors, search, transportMode]);
 
   useEffect(() => {
     return () => {
@@ -174,18 +224,42 @@ export const VendorsScreen: React.FC = () => {
     showToast(`Copied ${label}!`);
   };
 
+  const launchUpiApp = async (vendor: Vendor, upiId: string) => {
+    const cleanUpi = upiId.trim();
+    const cleanName = encodeURIComponent(vendor.name.trim());
+    const dueAmount = vendor.outstanding_due > 0 ? vendor.outstanding_due.toFixed(2) : '';
+    const upiUrl = `upi://pay?pa=${cleanUpi}&pn=${cleanName}${dueAmount ? `&am=${dueAmount}` : ''}&cu=INR`;
+
+    try {
+      await Linking.openURL(upiUrl);
+    } catch {
+      await Clipboard.setStringAsync(cleanUpi);
+      Alert.alert(
+        'UPI Payment',
+        `We copied "${cleanUpi}" to your clipboard.\n\nOpen Google Pay, PhonePe, or Paytm and paste the UPI ID to pay ₹${dueAmount || '0'}.`
+      );
+    }
+  };
+
   const handlePayViaUPI = async (vendor: Vendor) => {
     if (!vendor.vendor_upi_id || !vendor.vendor_upi_id.trim()) {
       Alert.alert(
-        'No UPI ID Found',
-        `No UPI ID is saved for "${vendor.name}".\n\nWould you like to edit this vendor and add their UPI ID?`,
+        'No UPI ID Saved',
+        `No UPI ID is saved for "${vendor.name}". Scan their UPI QR code to register & pay immediately.`,
         [
           { text: 'Cancel', style: 'cancel' },
           {
-            text: 'Add UPI ID',
+            text: 'Edit Details',
             onPress: () => {
               setEditVendor({ ...vendor });
               setShowEditModal(true);
+            },
+          },
+          {
+            text: 'Scan UPI QR',
+            onPress: () => {
+              setQuickPayVendor(vendor);
+              setScanUpiMode('QUICK_PAY');
             },
           },
         ]
@@ -193,24 +267,86 @@ export const VendorsScreen: React.FC = () => {
       return;
     }
 
-    const cleanUpi = vendor.vendor_upi_id.trim();
-    const cleanName = encodeURIComponent(vendor.name.trim());
-    const dueAmount = vendor.outstanding_due > 0 ? vendor.outstanding_due.toFixed(2) : '';
-    const upiUrl = `upi://pay?pa=${cleanUpi}&pn=${cleanName}${dueAmount ? `&am=${dueAmount}` : ''}&cu=INR`;
+    await launchUpiApp(vendor, vendor.vendor_upi_id);
+  };
 
-    try {
-      const supported = await Linking.canOpenURL(upiUrl);
-      if (supported) {
-        await Linking.openURL(upiUrl);
-      } else {
-        await Linking.openURL(upiUrl);
+  const handleUpiQrScanned = async (rawCode: string) => {
+    const mode = scanUpiMode;
+    setScanUpiMode(null);
+    const parsedUpi = extractUpiId(rawCode);
+    if (!parsedUpi || !parsedUpi.includes('@')) {
+      Alert.alert('Invalid UPI QR', `Could not find a valid UPI ID inside scanned code:\n${rawCode}`);
+      setQuickPayVendor(null);
+      return;
+    }
+
+    if (mode === 'ADD') {
+      setAddUpiId(parsedUpi);
+      showToast(`UPI scanned: ${parsedUpi}`);
+      return;
+    }
+
+    if (mode === 'EDIT') {
+      setEditVendor((prev) => (prev ? { ...prev, vendor_upi_id: parsedUpi } : null));
+      showToast(`UPI scanned: ${parsedUpi}`);
+      return;
+    }
+
+    if (mode === 'QUICK_PAY' && quickPayVendor) {
+      const target = quickPayVendor;
+      setQuickPayVendor(null);
+      try {
+        await api.updateVendor(target.id, { vendor_upi_id: parsedUpi });
+        showToast(`Saved UPI ID: ${parsedUpi}`);
+        fetchVendors(search.trim());
+        await launchUpiApp({ ...target, vendor_upi_id: parsedUpi }, parsedUpi);
+      } catch (err: any) {
+        Alert.alert('Save Failed', err?.response?.data?.detail || 'Scanned UPI could not be saved.');
       }
-    } catch {
-      await Clipboard.setStringAsync(cleanUpi);
-      Alert.alert(
-        'UPI Payment',
-        `We copied "${cleanUpi}" to your clipboard.\n\nOpen Google Pay, PhonePe, or Paytm and paste the UPI ID to pay ₹${dueAmount || '0'}.`
-      );
+    }
+  };
+
+  const handleOpenPaymentModal = (vendor: Vendor) => {
+    setPaymentVendor(vendor);
+    setPmtType('ADVANCE');
+    setPmtAmount(vendor.outstanding_due > 0 ? String(Math.round(vendor.outstanding_due * 100) / 100) : '');
+    setPmtDate(getTodayDateStr());
+    setPmtMode('UPI');
+    setPmtNote('');
+    setShowPaymentModal(true);
+  };
+
+  const handleSubmitVendorPayment = async () => {
+    if (!paymentVendor) return;
+    const amt = parseFloat(pmtAmount);
+    if (!amt || amt <= 0) {
+      Alert.alert('Invalid Amount', 'Please enter a valid amount greater than 0.');
+      return;
+    }
+    const cleanDate = pmtDate.trim() || getTodayDateStr();
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(cleanDate)) {
+      Alert.alert('Invalid Date', 'Please use YYYY-MM-DD format (e.g. 2026-12-15).');
+      return;
+    }
+
+    setIsSubmittingPayment(true);
+    try {
+      await api.recordVendorPayment(paymentVendor.id, {
+        amount: amt,
+        payment_mode: pmtMode,
+        payment_type: pmtType,
+        payment_date: cleanDate,
+        notes: pmtNote.trim() || undefined,
+        vendor_name: paymentVendor.name,
+        vendor_phone: paymentVendor.phone,
+      });
+      setShowPaymentModal(false);
+      showToast(pmtType === 'ADVANCE' ? `Paid ₹${amt} recorded & queued for sync` : `Bill/Due ₹${amt} added & queued`);
+      fetchVendors(search.trim());
+    } catch (err: any) {
+      Alert.alert('Failed', err?.response?.data?.detail || 'Could not record payment. Check connection.');
+    } finally {
+      setIsSubmittingPayment(false);
     }
   };
 
@@ -299,16 +435,16 @@ export const VendorsScreen: React.FC = () => {
       await api.updateVendor(editVendor.id, {
         name: editVendor.name.trim(),
         phone: editVendor.phone.trim(),
-        company_name: editVendor.company_name?.trim() || undefined,
-        alt_phone: editVendor.alt_phone?.trim() || undefined,
-        email: editVendor.email?.trim() || undefined,
-        gstin: editVendor.gstin?.trim() || undefined,
-        city: editVendor.city?.trim() || undefined,
-        bank_name: editVendor.bank_name?.trim() || undefined,
-        bank_account_no: editVendor.bank_account_no?.trim() || undefined,
-        bank_ifsc: editVendor.bank_ifsc?.trim() || undefined,
-        bank_holder_name: editVendor.bank_holder_name?.trim() || undefined,
-        vendor_upi_id: editVendor.vendor_upi_id?.trim() || undefined,
+        company_name: editVendor.company_name?.trim() ?? '',
+        alt_phone: editVendor.alt_phone?.trim() ?? '',
+        email: editVendor.email?.trim() ?? '',
+        gstin: editVendor.gstin?.trim() ?? '',
+        city: editVendor.city?.trim() ?? '',
+        bank_name: editVendor.bank_name?.trim() ?? '',
+        bank_account_no: editVendor.bank_account_no?.trim() ?? '',
+        bank_ifsc: editVendor.bank_ifsc?.trim() ?? '',
+        bank_holder_name: editVendor.bank_holder_name?.trim() ?? '',
+        vendor_upi_id: editVendor.vendor_upi_id?.trim() ?? '',
       });
 
       showToast('Vendor details updated!');
@@ -460,14 +596,24 @@ export const VendorsScreen: React.FC = () => {
 
         {/* Action Buttons Row */}
         <View style={styles.actionsRow}>
-          {/* ⚡ 1-Tap Pay via UPI */}
+          {/* 1-Tap Pay via UPI */}
           <TouchableOpacity
             style={[styles.actionBtn, styles.upiPayBtn]}
             onPress={() => handlePayViaUPI(item)}
             activeOpacity={0.8}
           >
             <ArrowUpRight size={14} color="#ffffff" />
-            <Text style={styles.upiPayText}>Pay via UPI</Text>
+            <Text style={styles.upiPayText}>UPI</Text>
+          </TouchableOpacity>
+
+          {/* Record Payment Done */}
+          <TouchableOpacity
+            style={[styles.actionBtn, styles.payDoneBtn]}
+            onPress={() => handleOpenPaymentModal(item)}
+            activeOpacity={0.8}
+          >
+            <Check size={13} color="#ffffff" />
+            <Text style={styles.payDoneText}>Pay Done</Text>
           </TouchableOpacity>
 
           {/* Ledger History */}
@@ -543,6 +689,7 @@ export const VendorsScreen: React.FC = () => {
             style={styles.searchInput}
             placeholder="Search by vendor, code, phone..."
             placeholderTextColor={themeColors.textMuted}
+            underlineColorAndroid="transparent"
             value={search}
             onChangeText={handleSearch}
             clearButtonMode="while-editing"
@@ -604,6 +751,11 @@ export const VendorsScreen: React.FC = () => {
           data={filteredVendors}
           keyExtractor={(item, index) => `${item.id ?? 'v'}-${item.phone || item.name || index}-${index}`}
           renderItem={renderVendorItem}
+          keyboardShouldPersistTaps="handled"
+          initialNumToRender={12}
+          maxToRenderPerBatch={10}
+          windowSize={5}
+          removeClippedSubviews
           contentContainerStyle={[
             styles.listContent,
             { paddingBottom: Math.max(insets.bottom + 80, 100) },
@@ -636,9 +788,7 @@ export const VendorsScreen: React.FC = () => {
       </TouchableOpacity>
 
       {/* Modal: View Ledger History */}
-      <Modal visible={showLedgerModal} animationType="slide" transparent>
-        <View style={styles.modalOverlay}>
-          <View style={[styles.modalSheet, { maxHeight: '80%', paddingBottom: Math.max(insets.bottom + 16, 24) }]}>
+      <ResponsiveModalShell visible={showLedgerModal} onClose={() => setShowLedgerModal(false)}>
             <View style={styles.modalHeader}>
               <View>
                 <Text style={styles.modalTitle}>Ledger History</Text>
@@ -668,7 +818,7 @@ export const VendorsScreen: React.FC = () => {
                   <View key={idx} style={styles.ledgerRow}>
                     <View style={{ flex: 1 }}>
                       <Text style={styles.ledgerType}>{e.entry_type.replace('_', ' ')}</Text>
-                      <Text style={styles.ledgerDate}>{e.created_at || '—'}</Text>
+                      <Text style={styles.ledgerDate}>{e.created_at || '-'}</Text>
                       {e.reference_no && <Text style={styles.ledgerRef}>Ref: {e.reference_no}</Text>}
                     </View>
                     <View style={{ alignItems: 'flex-end' }}>
@@ -687,17 +837,13 @@ export const VendorsScreen: React.FC = () => {
                 ))}
               </ScrollView>
             )}
-          </View>
-        </View>
-      </Modal>
+      </ResponsiveModalShell>
 
       {/* Modal: Add New Vendor */}
-      <Modal visible={showAddModal} animationType="slide" transparent>
-        <KeyboardAvoidingView
-          behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-          style={styles.modalOverlay}
-        >
-          <View style={[styles.modalSheet, { paddingBottom: Math.max(insets.bottom + 16, 24) }]}>
+      <ResponsiveModalShell
+        visible={showAddModal && scanUpiMode !== 'ADD'}
+        onClose={() => setShowAddModal(false)}
+      >
             <View style={styles.modalHeader}>
               <View>
                 <Text style={styles.modalTitle}>Add New Vendor</Text>
@@ -715,6 +861,7 @@ export const VendorsScreen: React.FC = () => {
                   style={styles.inputField}
                   placeholder="e.g. Ramesh Bhai Surat"
                   placeholderTextColor={themeColors.textMuted}
+                  underlineColorAndroid="transparent"
                   value={addName}
                   onChangeText={setAddName}
                 />
@@ -727,6 +874,7 @@ export const VendorsScreen: React.FC = () => {
                     style={styles.inputField}
                     placeholder="10-digit mobile"
                     placeholderTextColor={themeColors.textMuted}
+                    underlineColorAndroid="transparent"
                     keyboardType="phone-pad"
                     value={addPhone}
                     onChangeText={setAddPhone}
@@ -738,23 +886,34 @@ export const VendorsScreen: React.FC = () => {
                     style={styles.inputField}
                     placeholder="e.g. Dolly Textiles"
                     placeholderTextColor={themeColors.textMuted}
+                    underlineColorAndroid="transparent"
                     value={addCompany}
                     onChangeText={setAddCompany}
                   />
                 </View>
               </View>
 
-              {/* UPI ID */}
+              {/* UPI ID + QR Camera Scan */}
               <View style={styles.inputGroup}>
                 <Text style={styles.fieldLabel}>UPI ID (For 1-Tap Mobile Payment)</Text>
-                <TextInput
-                  style={styles.inputField}
-                  placeholder="e.g. vendor@okaxis / 9876543210@upi"
-                  placeholderTextColor={themeColors.textMuted}
-                  value={addUpiId}
-                  onChangeText={setAddUpiId}
-                  autoCapitalize="none"
-                />
+                <View style={styles.upiInputRow}>
+                  <TextInput
+                    style={[styles.inputField, { flex: 1 }]}
+                    placeholder="e.g. vendor@okaxis / 9876543210@upi"
+                    placeholderTextColor={themeColors.textMuted}
+                    underlineColorAndroid="transparent"
+                    value={addUpiId}
+                    onChangeText={setAddUpiId}
+                    autoCapitalize="none"
+                  />
+                  <TouchableOpacity
+                    style={[styles.qrScanIconBtn, { backgroundColor: themeColors.brand[50], borderColor: themeColors.brand[200] }]}
+                    onPress={() => setScanUpiMode('ADD')}
+                    activeOpacity={0.8}
+                  >
+                    <Camera size={18} color={themeColors.brand[600]} />
+                  </TouchableOpacity>
+                </View>
               </View>
 
               {/* Bank Details */}
@@ -770,6 +929,7 @@ export const VendorsScreen: React.FC = () => {
                     style={styles.inputField}
                     placeholder="e.g. HDFC / SBI"
                     placeholderTextColor={themeColors.textMuted}
+                    underlineColorAndroid="transparent"
                     value={addBankName}
                     onChangeText={setAddBankName}
                   />
@@ -780,6 +940,7 @@ export const VendorsScreen: React.FC = () => {
                     style={styles.inputField}
                     placeholder="A/C Number"
                     placeholderTextColor={themeColors.textMuted}
+                    underlineColorAndroid="transparent"
                     keyboardType="numeric"
                     value={addAccountNo}
                     onChangeText={setAddAccountNo}
@@ -794,6 +955,7 @@ export const VendorsScreen: React.FC = () => {
                     style={styles.inputField}
                     placeholder="e.g. HDFC0001234"
                     placeholderTextColor={themeColors.textMuted}
+                    underlineColorAndroid="transparent"
                     autoCapitalize="characters"
                     value={addIfsc}
                     onChangeText={setAddIfsc}
@@ -805,6 +967,7 @@ export const VendorsScreen: React.FC = () => {
                     style={styles.inputField}
                     placeholder="Account Holder"
                     placeholderTextColor={themeColors.textMuted}
+                    underlineColorAndroid="transparent"
                     value={addHolderName}
                     onChangeText={setAddHolderName}
                   />
@@ -818,6 +981,7 @@ export const VendorsScreen: React.FC = () => {
                   style={styles.inputField}
                   placeholder="0.00"
                   placeholderTextColor={themeColors.textMuted}
+                  underlineColorAndroid="transparent"
                   keyboardType="numeric"
                   value={addOpeningDue}
                   onChangeText={setAddOpeningDue}
@@ -837,17 +1001,13 @@ export const VendorsScreen: React.FC = () => {
                 )}
               </TouchableOpacity>
             </ScrollView>
-          </View>
-        </KeyboardAvoidingView>
-      </Modal>
+      </ResponsiveModalShell>
 
       {/* Modal: Edit Vendor Details */}
-      <Modal visible={showEditModal} animationType="slide" transparent>
-        <KeyboardAvoidingView
-          behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-          style={styles.modalOverlay}
-        >
-          <View style={[styles.modalSheet, { paddingBottom: Math.max(insets.bottom + 16, 24) }]}>
+      <ResponsiveModalShell
+        visible={showEditModal && scanUpiMode !== 'EDIT'}
+        onClose={() => setShowEditModal(false)}
+      >
             <View style={styles.modalHeader}>
               <View>
                 <Text style={styles.modalTitle}>Edit Vendor Details</Text>
@@ -866,6 +1026,7 @@ export const VendorsScreen: React.FC = () => {
                   value={editVendor?.name || ''}
                   onChangeText={(val) => setEditVendor((prev) => prev ? { ...prev, name: val } : null)}
                   placeholderTextColor={themeColors.textMuted}
+                  underlineColorAndroid="transparent"
                 />
               </View>
 
@@ -878,6 +1039,7 @@ export const VendorsScreen: React.FC = () => {
                     onChangeText={(val) => setEditVendor((prev) => prev ? { ...prev, phone: val } : null)}
                     keyboardType="phone-pad"
                     placeholderTextColor={themeColors.textMuted}
+                    underlineColorAndroid="transparent"
                   />
                 </View>
                 <View style={styles.halfField}>
@@ -887,20 +1049,31 @@ export const VendorsScreen: React.FC = () => {
                     value={editVendor?.company_name || ''}
                     onChangeText={(val) => setEditVendor((prev) => prev ? { ...prev, company_name: val } : null)}
                     placeholderTextColor={themeColors.textMuted}
+                    underlineColorAndroid="transparent"
                   />
                 </View>
               </View>
 
               <View style={styles.inputGroup}>
                 <Text style={styles.fieldLabel}>UPI ID (For 1-Tap Mobile Payment)</Text>
-                <TextInput
-                  style={styles.inputField}
-                  value={editVendor?.vendor_upi_id || ''}
-                  onChangeText={(val) => setEditVendor((prev) => prev ? { ...prev, vendor_upi_id: val } : null)}
-                  placeholder="e.g. 9876543210@upi"
-                  placeholderTextColor={themeColors.textMuted}
-                  autoCapitalize="none"
-                />
+                <View style={styles.upiInputRow}>
+                  <TextInput
+                    style={[styles.inputField, { flex: 1 }]}
+                    value={editVendor?.vendor_upi_id || ''}
+                    onChangeText={(val) => setEditVendor((prev) => prev ? { ...prev, vendor_upi_id: val } : null)}
+                    placeholder="e.g. 9876543210@upi"
+                    placeholderTextColor={themeColors.textMuted}
+                    underlineColorAndroid="transparent"
+                    autoCapitalize="none"
+                  />
+                  <TouchableOpacity
+                    style={[styles.qrScanIconBtn, { backgroundColor: themeColors.brand[50], borderColor: themeColors.brand[200] }]}
+                    onPress={() => setScanUpiMode('EDIT')}
+                    activeOpacity={0.8}
+                  >
+                    <Camera size={18} color={themeColors.brand[600]} />
+                  </TouchableOpacity>
+                </View>
               </View>
 
               <View style={styles.sectionHeaderBox}>
@@ -916,6 +1089,7 @@ export const VendorsScreen: React.FC = () => {
                     value={editVendor?.bank_name || ''}
                     onChangeText={(val) => setEditVendor((prev) => prev ? { ...prev, bank_name: val } : null)}
                     placeholderTextColor={themeColors.textMuted}
+                    underlineColorAndroid="transparent"
                   />
                 </View>
                 <View style={styles.halfField}>
@@ -926,6 +1100,7 @@ export const VendorsScreen: React.FC = () => {
                     onChangeText={(val) => setEditVendor((prev) => prev ? { ...prev, bank_account_no: val } : null)}
                     keyboardType="numeric"
                     placeholderTextColor={themeColors.textMuted}
+                    underlineColorAndroid="transparent"
                   />
                 </View>
               </View>
@@ -939,6 +1114,7 @@ export const VendorsScreen: React.FC = () => {
                     onChangeText={(val) => setEditVendor((prev) => prev ? { ...prev, bank_ifsc: val } : null)}
                     autoCapitalize="characters"
                     placeholderTextColor={themeColors.textMuted}
+                    underlineColorAndroid="transparent"
                   />
                 </View>
                 <View style={styles.halfField}>
@@ -948,6 +1124,7 @@ export const VendorsScreen: React.FC = () => {
                     value={editVendor?.bank_holder_name || ''}
                     onChangeText={(val) => setEditVendor((prev) => prev ? { ...prev, bank_holder_name: val } : null)}
                     placeholderTextColor={themeColors.textMuted}
+                    underlineColorAndroid="transparent"
                   />
                 </View>
               </View>
@@ -965,9 +1142,141 @@ export const VendorsScreen: React.FC = () => {
                 )}
               </TouchableOpacity>
             </ScrollView>
-          </View>
-        </KeyboardAvoidingView>
-      </Modal>
+      </ResponsiveModalShell>
+
+      {/* Modal: Record Vendor Payment / Bill Due */}
+      <ResponsiveModalShell
+        visible={showPaymentModal}
+        onClose={() => setShowPaymentModal(false)}
+      >
+            <View style={styles.modalHeader}>
+              <View style={{ flex: 1 }}>
+                <Text style={styles.modalTitle}>Record Vendor Entry</Text>
+                <Text style={styles.modalSub}>
+                  {paymentVendor?.name} • Current Due: {formatINR(paymentVendor?.outstanding_due || 0)}
+                </Text>
+              </View>
+              <TouchableOpacity style={styles.closeBtn} onPress={() => setShowPaymentModal(false)}>
+                <X size={20} color={themeColors.textSecondary} />
+              </TouchableOpacity>
+            </View>
+
+            <ScrollView contentContainerStyle={styles.formContent} keyboardShouldPersistTaps="handled">
+              {/* Entry Type: Payment Paid vs New Bill Due */}
+              <View style={styles.inputGroup}>
+                <Text style={styles.fieldLabel}>Entry Type</Text>
+                <View style={styles.pillToggleRow}>
+                  <TouchableOpacity
+                    style={[
+                      styles.pillToggleBtn,
+                      pmtType === 'ADVANCE' && { backgroundColor: '#059669', borderColor: '#059669' },
+                    ]}
+                    onPress={() => setPmtType('ADVANCE')}
+                  >
+                    <Text style={[styles.pillToggleText, pmtType === 'ADVANCE' && { color: '#ffffff' }]}>
+                      Payment Done (Reduces Due)
+                    </Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    style={[
+                      styles.pillToggleBtn,
+                      pmtType === 'DUE' && { backgroundColor: themeColors.danger, borderColor: themeColors.danger },
+                    ]}
+                    onPress={() => setPmtType('DUE')}
+                  >
+                    <Text style={[styles.pillToggleText, pmtType === 'DUE' && { color: '#ffffff' }]}>
+                      Add Bill / Due (+)
+                    </Text>
+                  </TouchableOpacity>
+                </View>
+              </View>
+
+              <View style={styles.rowInputs}>
+                <View style={styles.halfField}>
+                  <Text style={styles.fieldLabel}>Amount (₹) *</Text>
+                  <TextInput
+                    style={styles.inputField}
+                    placeholder="e.g. 5000"
+                    placeholderTextColor={themeColors.textMuted}
+                    underlineColorAndroid="transparent"
+                    keyboardType="numeric"
+                    value={pmtAmount}
+                    onChangeText={setPmtAmount}
+                  />
+                </View>
+                <View style={styles.halfField}>
+                  <Text style={styles.fieldLabel}>Payment Date</Text>
+                  <TextInput
+                    style={styles.inputField}
+                    placeholder="YYYY-MM-DD"
+                    placeholderTextColor={themeColors.textMuted}
+                    underlineColorAndroid="transparent"
+                    value={pmtDate}
+                    onChangeText={setPmtDate}
+                  />
+                </View>
+              </View>
+
+              <View style={styles.inputGroup}>
+                <Text style={styles.fieldLabel}>Payment Mode</Text>
+                <View style={styles.pillToggleRow}>
+                  {(['UPI', 'CASH', 'BANK_TRANSFER'] as const).map((mode) => (
+                    <TouchableOpacity
+                      key={mode}
+                      style={[
+                        styles.pillToggleBtn,
+                        pmtMode === mode && { backgroundColor: themeColors.brand[600], borderColor: themeColors.brand[600] },
+                      ]}
+                      onPress={() => setPmtMode(mode)}
+                    >
+                      <Text style={[styles.pillToggleText, pmtMode === mode && { color: '#ffffff' }]}>
+                        {mode === 'BANK_TRANSFER' ? 'Bank' : mode}
+                      </Text>
+                    </TouchableOpacity>
+                  ))}
+                </View>
+              </View>
+
+              <View style={styles.inputGroup}>
+                <Text style={styles.fieldLabel}>Note / Reference (Optional)</Text>
+                <TextInput
+                  style={styles.inputField}
+                  placeholder="e.g. Paid via GPay / Bill #45"
+                  placeholderTextColor={themeColors.textMuted}
+                  underlineColorAndroid="transparent"
+                  value={pmtNote}
+                  onChangeText={setPmtNote}
+                />
+              </View>
+
+              <TouchableOpacity
+                style={[styles.saveBtn, { backgroundColor: pmtType === 'ADVANCE' ? '#059669' : themeColors.danger }, isSubmittingPayment && styles.btnDisabled]}
+                onPress={handleSubmitVendorPayment}
+                disabled={isSubmittingPayment}
+                activeOpacity={0.85}
+              >
+                {isSubmittingPayment ? (
+                  <ActivityIndicator color="#ffffff" />
+                ) : (
+                  <Text style={styles.saveBtnText}>
+                    {pmtType === 'ADVANCE' ? 'Save Payment Done' : 'Save Bill / Due'}
+                  </Text>
+                )}
+              </TouchableOpacity>
+            </ScrollView>
+      </ResponsiveModalShell>
+
+      {/* Camera Scanner: UPI QR Code */}
+      <BarcodeScannerModal
+        visible={scanUpiMode !== null}
+        title="Scan Vendor UPI QR"
+        subtitle="Point camera at vendor's GPay / PhonePe / Paytm QR code"
+        onScanned={handleUpiQrScanned}
+        onClose={() => {
+          setScanUpiMode(null);
+          setQuickPayVendor(null);
+        }}
+      />
     </View>
   );
 };
@@ -1282,20 +1591,29 @@ const createStyles = (themeColors: any, isDark: boolean) =>
       borderRadius: 8,
     },
     upiPayBtn: {
-      backgroundColor: '#059669', // Emerald Green for Payment
-      flex: 1.6,
+      backgroundColor: '#059669',
+      flex: 0.9,
     },
     upiPayText: {
       color: '#ffffff',
-      fontSize: 12,
+      fontSize: 11,
+      fontWeight: '800',
+    },
+    payDoneBtn: {
+      backgroundColor: themeColors.brand[600],
+      flex: 1.35,
+    },
+    payDoneText: {
+      color: '#ffffff',
+      fontSize: 11,
       fontWeight: '800',
     },
     ledgerBtn: {
       backgroundColor: themeColors.surfaceSubtle,
       borderWidth: 1,
       borderColor: themeColors.cardBorder,
-      flex: 1.2,
-      paddingHorizontal: 12,
+      flex: 1,
+      paddingHorizontal: 10,
     },
     ledgerText: {
       color: themeColors.textSecondary,
@@ -1428,6 +1746,40 @@ const createStyles = (themeColors: any, isDark: boolean) =>
     halfField: {
       flex: 1,
       gap: 6,
+    },
+    upiInputRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 8,
+    },
+    qrScanIconBtn: {
+      width: 44,
+      height: 44,
+      borderRadius: 10,
+      borderWidth: 1,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    pillToggleRow: {
+      flexDirection: 'row',
+      gap: 8,
+    },
+    pillToggleBtn: {
+      flex: 1,
+      paddingVertical: 10,
+      paddingHorizontal: 8,
+      borderRadius: 10,
+      borderWidth: 1,
+      borderColor: themeColors.cardBorder,
+      backgroundColor: themeColors.surfaceSubtle,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    pillToggleText: {
+      fontSize: 11,
+      fontWeight: '700',
+      color: themeColors.textSecondary,
+      textAlign: 'center',
     },
     sectionHeaderBox: {
       flexDirection: 'row',
