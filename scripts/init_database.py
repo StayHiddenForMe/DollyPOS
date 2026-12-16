@@ -269,7 +269,22 @@ def init_database(dbname: str, user: str, password: str, host: str, port: str, s
             "ALTER TABLE return_items ADD COLUMN IF NOT EXISTS cgst_amount FLOAT DEFAULT 0.0",
             "ALTER TABLE return_items ADD COLUMN IF NOT EXISTS sgst_percent FLOAT DEFAULT 0.0",
             "ALTER TABLE return_items ADD COLUMN IF NOT EXISTS sgst_amount FLOAT DEFAULT 0.0",
+            "ALTER TABLE products ADD COLUMN IF NOT EXISTS average_landed_cost NUMERIC(14, 4) DEFAULT 0.0",
+            "ALTER TABLE products ADD COLUMN IF NOT EXISTS margin_percent FLOAT DEFAULT 0.0",
+            "ALTER TABLE products ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMP",
+            "ALTER TABLE vendors ADD COLUMN IF NOT EXISTS opening_due FLOAT DEFAULT 0.0",
+            "ALTER TABLE invoices ADD COLUMN IF NOT EXISTS round_off FLOAT DEFAULT 0.0",
+            "ALTER TABLE invoices ADD COLUMN IF NOT EXISTS is_gift_receipt BOOLEAN DEFAULT FALSE",
+            "ALTER TABLE invoices ADD COLUMN IF NOT EXISTS exchange_return_number VARCHAR(50)",
+            "ALTER TABLE invoices ADD COLUMN IF NOT EXISTS exchange_orig_bill_number VARCHAR(50)",
+            "UPDATE products SET average_landed_cost = (purchase_price + COALESCE(transportation_cost, 0.0)) WHERE average_landed_cost IS NULL OR average_landed_cost = 0;",
             "UPDATE products SET cgst_percent = ROUND((gst_percent / 2.0)::numeric, 2), sgst_percent = ROUND((gst_percent / 2.0)::numeric, 2) WHERE gst_percent > 0 AND (cgst_percent IS NULL OR cgst_percent = 0);",
+            "CREATE EXTENSION IF NOT EXISTS pg_trgm;",
+            "CREATE INDEX IF NOT EXISTS idx_products_name_trgm ON products USING gin (name gin_trgm_ops);",
+            "CREATE INDEX IF NOT EXISTS idx_products_barcode_trgm ON products USING gin (barcode gin_trgm_ops);",
+            "CREATE INDEX IF NOT EXISTS idx_products_sku_trgm ON products USING gin (sku gin_trgm_ops);",
+            "CREATE TABLE IF NOT EXISTS mobile_print_queue (id SERIAL PRIMARY KEY, product_id INTEGER, product_name VARCHAR(200) NOT NULL, barcode VARCHAR(100) NOT NULL, size VARCHAR(50), color VARCHAR(50), fabric VARCHAR(100), mrp FLOAT DEFAULT 0.0 NOT NULL, selling_price FLOAT DEFAULT 0.0 NOT NULL, copies INTEGER DEFAULT 1 NOT NULL, source VARCHAR(20) DEFAULT 'MOBILE' NOT NULL, created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP NOT NULL);",
+            "ALTER TABLE lost_demand_logs ADD COLUMN IF NOT EXISTS source VARCHAR(20) DEFAULT 'DESKTOP';",
         ]
 
         for stmt in migration_statements:
