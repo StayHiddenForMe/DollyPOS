@@ -351,7 +351,7 @@ export const api = {
     const res = await axios.post(
       `${hub}/api/v1/hub/pair`,
       { store_token: cleanToken },
-      { timeout: 20000 }
+      { timeout: 55000 }
     );
     return res.data;
   },
@@ -368,7 +368,7 @@ export const api = {
     const cleanToken = token.trim().toUpperCase();
     const res = await axios.get(
       `${hub}/api/v1/hub/stores/${encodeURIComponent(cleanToken)}/status`,
-      { timeout: 35000 }
+      { timeout: 55000 }
     );
     return res.data;
   },
@@ -503,7 +503,7 @@ export const api = {
           await axios.post(
             `${hub}/api/v1/hub/stores/${encodeURIComponent(token)}/inventory`,
             data,
-            { timeout: 20000 }
+            { timeout: 50000 }
           )
         ).data
     );
@@ -542,7 +542,7 @@ export const api = {
           await axios.put(
             `${hub}/api/v1/hub/stores/${encodeURIComponent(token)}/inventory/${productId}`,
             data,
-            { timeout: 20000 }
+            { timeout: 50000 }
           )
         ).data
     );

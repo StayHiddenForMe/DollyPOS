@@ -1,6 +1,6 @@
 import React, { createContext, useContext, useState, useEffect, ReactNode } from 'react';
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { api, setAuthToken, STORAGE_KEYS, getSavedBusinesses } from '../services/api';
+import { api, setAuthToken, STORAGE_KEYS } from '../services/api';
 import { UserProfile, BusinessStore } from '../types';
 
 interface AuthContextType {
@@ -36,23 +36,6 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
           await setAuthToken(savedToken);
           if (savedUserStr) {
             setUserState(JSON.parse(savedUserStr));
-          }
-        } else {
-          // If no active auth token, check if there is a saved active store with token
-          const businesses = await getSavedBusinesses();
-          const active = businesses.find((b) => b.is_active) || businesses[0];
-          if (active && active.token) {
-            const profile: UserProfile = {
-              id: 1,
-              username: active.token,
-              full_name: active.name,
-              role: 'owner',
-            };
-            setTokenState(active.token);
-            setUserState(profile);
-            await setAuthToken(active.token);
-            await AsyncStorage.setItem(STORAGE_KEYS.USER_INFO, JSON.stringify(profile));
-            await AsyncStorage.setItem(STORAGE_KEYS.AUTH_TOKEN, active.token);
           }
         }
       } catch (e) {

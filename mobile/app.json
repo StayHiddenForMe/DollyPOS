@@ -16,7 +16,7 @@
     },
     "android": {
       "package": "com.dollytoys.poscompanion",
-      "versionCode": 4,
+      "versionCode": 5,
       "backgroundColor": "#0f172a",
       "softwareKeyboardLayoutMode": "pan",
       "adaptiveIcon": {
@@ -37,7 +37,8 @@
     },
     "plugins": [
       "expo-sharing",
-      "expo-status-bar"
+      "expo-status-bar",
+      "./plugins/withAndroidSecurity"
     ],
     "extra": {
       "eas": {

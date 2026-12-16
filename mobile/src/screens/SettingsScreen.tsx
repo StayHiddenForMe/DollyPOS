@@ -469,7 +469,11 @@ export const SettingsScreen: React.FC = () => {
               }}
               disabled={isChecking}
             >
-              <Text style={[styles.testBtnText, { color: colors.textSecondary }]}>Check</Text>
+              {isChecking ? (
+                <ActivityIndicator size="small" color={colors.brand[600]} />
+              ) : (
+                <Text style={[styles.testBtnText, { color: colors.textSecondary }]}>Check</Text>
+              )}
             </TouchableOpacity>
 
             <TouchableOpacity

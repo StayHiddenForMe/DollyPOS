@@ -67,7 +67,6 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
   const [prodPurchase, setProdPurchase] = useState('');
   const [prodTransport, setProdTransport] = useState('');
   const [prodSelling, setProdSelling] = useState('');
-  const [prodMRP, setProdMRP] = useState('');
   const [prodStock, setProdStock] = useState('1');
   const [editStockMode, setEditStockMode] = useState<'RESTOCK' | 'EXACT'>('RESTOCK');
   const [prodAddStock, setProdAddStock] = useState('');
@@ -97,7 +96,6 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
       setProdPurchase(editingItem.purchase_price ? String(editingItem.purchase_price) : '');
       setProdTransport(editingItem.transportation_cost ? String(editingItem.transportation_cost) : '');
       setProdSelling(editingItem.selling_price ? String(editingItem.selling_price) : '');
-      setProdMRP(editingItem.mrp ? String(editingItem.mrp) : '');
       setProdStock(String(editingItem.current_stock ?? 0));
       setEditStockMode('RESTOCK');
       setProdAddStock('');
@@ -122,7 +120,6 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
       setProdPurchase('');
       setProdTransport('');
       setProdSelling('');
-      setProdMRP('');
       setProdStock('1');
       setEditStockMode('RESTOCK');
       setProdAddStock('');
@@ -236,7 +233,7 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
     try {
       const parsedPurchase = parseFloat(prodPurchase) || 0;
       const parsedTransport = parseFloat(prodTransport) || 0;
-      const parsedMrp = parseFloat(prodMRP) || sellPrice;
+      const parsedMrp = sellPrice;
       const parsedAlert = parseInt(prodAlert, 10);
       const parsedCopies = parseInt(queueCopies, 10);
 
@@ -637,31 +634,17 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
               </View>
             </View>
 
-            <View style={styles.rowInputs}>
-              <View style={styles.halfField}>
-                <Text style={styles.fieldLabel}>Selling Price (₹) *</Text>
-                <TextInput
-                  style={styles.inputField}
-                  placeholder="0"
-                  placeholderTextColor={themeColors.textMuted}
-                  underlineColorAndroid="transparent"
-                  keyboardType="numeric"
-                  value={prodSelling}
-                  onChangeText={setProdSelling}
-                />
-              </View>
-              <View style={styles.halfField}>
-                <Text style={styles.fieldLabel}>MRP (₹)</Text>
-                <TextInput
-                  style={styles.inputField}
-                  placeholder="Same as sell"
-                  placeholderTextColor={themeColors.textMuted}
-                  underlineColorAndroid="transparent"
-                  keyboardType="numeric"
-                  value={prodMRP}
-                  onChangeText={setProdMRP}
-                />
-              </View>
+            <View style={styles.inputGroup}>
+              <Text style={styles.fieldLabel}>Selling Price (₹) *</Text>
+              <TextInput
+                style={styles.inputField}
+                placeholder="0"
+                placeholderTextColor={themeColors.textMuted}
+                underlineColorAndroid="transparent"
+                keyboardType="numeric"
+                value={prodSelling}
+                onChangeText={setProdSelling}
+              />
             </View>
 
             {/* Stock Row */}
