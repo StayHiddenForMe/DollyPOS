@@ -42,6 +42,15 @@ export const ThermalReceiptView: React.FC<ThermalReceiptViewProps> = ({ receiptD
   const formattedShopName = (receiptData.shop_name || "Dolly Toys & Kids Wear")
     .replace(/\band\b/gi, '&');
 
+  // Compact 2nd-line variant meta: e.g. "18:Black" (no Sz:/Col: labels)
+  const formatItemMeta = (size?: string, color?: string, taxPercent?: number) => {
+    const szCol = [size?.trim(), color?.trim()].filter(Boolean).join(':');
+    const gstText = Number(taxPercent || 0) > 0 ? `GST ${taxPercent}%` : '';
+    if (szCol && gstText) return `${szCol} (${gstText})`;
+    if (gstText) return `(${gstText})`;
+    return szCol;
+  };
+
   // Item counts & Total Quantity calculations
   const itemCount = receiptData.items?.length || receiptData.items_count || 0;
   const totalQty = receiptData.total_quantity || receiptData.items?.reduce((sum: number, item: any) => sum + (item.quantity || 0), 0) || receiptData.total_items || 0;
@@ -205,63 +214,63 @@ export const ThermalReceiptView: React.FC<ThermalReceiptViewProps> = ({ receiptD
             </div>
 
             {/* Items Table */}
-            <div className={`py-1.5 ${(Number(receiptData.discount_amount || 0) > 0 || Number(receiptData.tax_amount || 0) > 0 || Number(receiptData.extra_charges_amount || 0) > 0) ? 'border-b border-dashed border-black' : ''}`}>
-              <div className="flex justify-between font-black pb-1 text-[10.5px] uppercase text-black">
-                <span className="flex-1 min-w-0 pr-1.5 text-left">Item</span>
-                <span className="w-7 text-center shrink-0">Qty</span>
-                <span className="w-14 text-right shrink-0 pr-2">Rate</span>
-                <span className="w-16 text-right shrink-0">Total</span>
+            <div className={`pt-1 pb-0.5 ${(Number(receiptData.discount_amount || 0) > 0 || Number(receiptData.tax_amount || 0) > 0 || Number(receiptData.extra_charges_amount || 0) > 0) ? 'border-b border-dashed border-black' : ''}`}>
+              <div className="flex justify-between font-black pb-0.5 text-[10.5px] uppercase text-black">
+                <span className="flex-1 min-w-0 pr-1 text-left">Item</span>
+                <span className="w-6 text-center shrink-0">Qty</span>
+                <span className="w-11 text-right shrink-0 pr-1">Rate</span>
+                <span className="w-12 text-right shrink-0">Total</span>
               </div>
               {/* Divider Line immediately following column headers */}
-              <div className="border-b border-dashed border-black mb-1"></div>
+              <div className="border-b border-dashed border-black mb-0.5"></div>
 
               <div className="divide-y divide-dotted divide-black">
                 {/* Returned Goods (Credit) if this was an exchange */}
                 {receiptData.is_exchange && receiptData.returned_items?.map((r: any, idx: number) => {
                   const grossPrice = r.gross_unit_price || r.unit_price || r.refund_price || 0;
+                  const metaLine = formatItemMeta(r.size, r.color, r.tax_percent);
                   return (
-                    <div key={`ret-${idx}`} className="py-1 flex justify-between items-start text-[10.5px] text-black">
-                      <div className="flex-1 min-w-0 pr-1.5 flex flex-col text-left">
-                        <span className="font-bold text-black line-clamp-2 leading-tight break-words">[RETURN] {formatBillItemName(r.item_name)}</span>
-                        <span className="text-[10px] font-semibold text-black">
-                          {r.size ? `Sz:${r.size} ` : ''}{r.color ? `Col:${r.color} ` : ''}
-                          {Number(r.tax_percent || 0) > 0 ? `(GST ${r.tax_percent}%)` : ''}
-                        </span>
+                    <div key={`ret-${idx}`} className="py-0.5 flex justify-between items-start text-[10.5px] text-black">
+                      <div className="flex-1 min-w-0 pr-1 text-left leading-tight break-words">
+                        <span className="font-bold text-black">[RETURN] {formatBillItemName(r.item_name)}</span>
+                        {metaLine ? (
+                          <span className="text-[10px] font-semibold text-black"> {metaLine}</span>
+                        ) : null}
                       </div>
-                      <span className="w-7 text-center font-black text-black shrink-0">{r.quantity}</span>
-                      <span className="w-14 text-right font-bold text-black shrink-0 pr-2">₹{grossPrice.toFixed(2)}</span>
-                      <span className="w-16 text-right font-black text-black shrink-0">-₹{(grossPrice * r.quantity).toFixed(2)}</span>
+                      <span className="w-6 text-center font-black text-black shrink-0">{r.quantity}</span>
+                      <span className="w-11 text-right font-bold text-black shrink-0 pr-1">₹{Number(grossPrice.toFixed(2))}</span>
+                      <span className="w-12 text-right font-black text-black shrink-0">-₹{Number((grossPrice * r.quantity).toFixed(2))}</span>
                     </div>
                   );
                 })}
 
                 {/* Replacement / Invoiced Items */}
-                {receiptData.items.map((item: any, idx: number) => (
-                  <div key={idx} className="py-1 flex justify-between items-start text-[10.5px] text-black">
-                    <div className="flex-1 min-w-0 pr-1.5 flex flex-col text-left">
-                      <span className="font-bold text-black line-clamp-2 leading-tight break-words">
+                {receiptData.items.map((item: any, idx: number) => {
+                  const metaLine = formatItemMeta(item.size, item.color, item.tax_percent);
+                  return (
+                  <div key={idx} className="py-0.5 flex justify-between items-start text-[10.5px] text-black">
+                    <div className="flex-1 min-w-0 pr-1 text-left leading-tight break-words">
+                      <span className="font-bold text-black">
                         {receiptData.is_exchange ? `[EXCH] ${formatBillItemName(item.item_name)}` : formatBillItemName(item.item_name)}
                       </span>
-                      {(item.size || item.color || Number(item.tax_percent || 0) > 0) && (
-                        <span className="text-[10px] font-bold text-black">
-                          {item.size ? `Sz:${item.size} ` : ''}{item.color ? `Col:${item.color} ` : ''}
-                          {Number(item.tax_percent || 0) > 0 ? `(GST ${item.tax_percent}%)` : ''}
-                        </span>
-                      )}
+                      {metaLine ? (
+                        <span className="text-[10px] font-semibold text-black"> {metaLine}</span>
+                      ) : null}
                     </div>
-                    <span className="w-7 text-center font-black text-black shrink-0">{item.quantity}</span>
-                    <span className="w-14 text-right font-bold text-black shrink-0 pr-2">₹{item.unit_price}</span>
-                    <span className="w-16 text-right font-black text-black shrink-0">
+                    <span className="w-6 text-center font-black text-black shrink-0">{item.quantity}</span>
+                    <span className="w-11 text-right font-bold text-black shrink-0 pr-1">₹{item.unit_price}</span>
+                    <span className="w-12 text-right font-black text-black shrink-0">
                       {receiptData.is_exchange ? `+₹${item.total_price}` : `₹${item.total_price}`}
                     </span>
                   </div>
-                ))}
+                  );
+                })}
               </div>
             </div>
 
             {/* Financial Summary */}
             {receiptData.is_exchange && receiptData.returned_items?.length > 0 ? (
-              <div className="py-2 border-b border-dashed border-black space-y-1 text-[11px] text-black font-semibold">
+              <div className="py-1 border-b border-dashed border-black space-y-1 text-[11px] text-black font-semibold">
                 <div className="flex justify-between">
                   <span>Return Credit:</span>
                   <span className="font-bold text-black">- {formatINR(receiptData.total_returned_value || receiptData.discount_amount)}</span>
@@ -298,17 +307,17 @@ export const ThermalReceiptView: React.FC<ThermalReceiptViewProps> = ({ receiptD
                   </span>
                 </div>
 
-                {/* No of items & Total Quantity */}
+                {/* Items & Total Qty */}
                 <div className="border-t border-dotted border-black pt-1.5 mt-1 text-[11px] font-bold text-black flex justify-between">
-                  <span>No of items : <strong className="font-black text-black">{(receiptData.returned_items?.length || 0) + (receiptData.items?.length || 0)}</strong></span>
-                  <span>Total Quantity : <strong className="font-black text-black">{(receiptData.returned_items?.reduce((s: number, i: any) => s + (i.quantity || 0), 0) || 0) + (receiptData.items?.reduce((s: number, i: any) => s + (i.quantity || 0), 0) || 0)}</strong></span>
+                  <span>Items: <strong className="font-black text-black">{(receiptData.returned_items?.length || 0) + (receiptData.items?.length || 0)}</strong></span>
+                  <span>Total Qty: <strong className="font-black text-black">{(receiptData.returned_items?.reduce((s: number, i: any) => s + (i.quantity || 0), 0) || 0) + (receiptData.items?.reduce((s: number, i: any) => s + (i.quantity || 0), 0) || 0)}</strong></span>
                 </div>
               </div>
             ) : (
-            <div className="py-2 border-b border-dashed border-black space-y-1 text-[11px] text-black font-semibold">
+            <div className={`${(Number(receiptData.discount_amount || 0) > 0 || Number(receiptData.tax_amount || 0) > 0 || Number(receiptData.extra_charges_amount || 0) > 0) ? 'pt-1 pb-1.5' : 'pt-0.5 pb-1.5'} border-b border-dashed border-black text-[11px] text-black font-semibold`}>
               {/* Conditional Subtotal: Show ONLY when discount, tax, or extra charges are actually > 0 */}
               {(Number(receiptData.discount_amount || 0) > 0 || Number(receiptData.tax_amount || 0) > 0 || Number(receiptData.extra_charges_amount || 0) > 0) ? (
-                <div className="space-y-1 pb-1">
+                <div className="space-y-0.5 pb-1">
                   <div className="flex justify-between">
                     <span>Subtotal:</span>
                     <span>₹{receiptData.subtotal}</span>
@@ -383,10 +392,10 @@ export const ThermalReceiptView: React.FC<ThermalReceiptViewProps> = ({ receiptD
                 </div>
               ) : null}
 
-              {/* No of items & Total Quantity */}
+              {/* Items & Total Qty */}
               <div className="border-t border-dotted border-black pt-1.5 mt-1 text-[11px] font-bold text-black flex justify-between">
-                <span>No of items : <strong className="font-black text-black">{itemCount}</strong></span>
-                <span>Total Quantity : <strong className="font-black text-black">{totalQty}</strong></span>
+                <span>Items: <strong className="font-black text-black">{itemCount}</strong></span>
+                <span>Total Qty: <strong className="font-black text-black">{totalQty}</strong></span>
               </div>
             </div>
             )}

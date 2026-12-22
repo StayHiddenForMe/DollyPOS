@@ -98,7 +98,7 @@ export function formatSizeAndColor(size?: string, color?: string): string {
     s = 'F SZ';
   }
 
-  if (s && c) return `${s} : ${c}`;
+  if (s && c) return `${s}:${c}`;
   if (s) return s;
   if (c) return c;
   return '';
@@ -281,9 +281,9 @@ export function printBarcodeStickers(
     return `
       <div class="sticker">
         <div class="product-name">${formatDisplayName(parsed.baseName)}</div>
-        <div class="sub-row">
-          <div class="variants">${sizeColorText}</div>
-          <div class="style-code">${styleCodeText}</div>
+        <div class="sub-row ${styleCodeText ? 'has-code' : 'no-code'}">
+          <div class="variants" data-full="${sizeColorText.replace(/"/g, '&quot;')}">${sizeColorText}</div>
+          ${styleCodeText ? `<div class="style-code">${styleCodeText}</div>` : ''}
           <div class="mrp">${rateText}</div>
         </div>
         <div class="barcode-container">
@@ -641,9 +641,10 @@ export function printBarcodeStickers(
         }
         .sub-row {
           width: 100%;
-          display: grid;
-          grid-template-columns: 1fr auto 1fr;
+          display: flex;
           align-items: center;
+          justify-content: space-between;
+          gap: 1.2mm;
           padding: 0 0.5mm;
           line-height: 1.15;
           font-size: 9.5pt;
@@ -652,23 +653,26 @@ export function printBarcodeStickers(
           margin-bottom: 1.6mm; /* equal gap below */
         }
         .variants {
+          flex: 0 1 auto;
+          min-width: 0;
           text-align: left;
           white-space: nowrap;
           overflow: hidden;
-          text-overflow: ellipsis;
           font-size: 9.6pt; /* +1.5px */
           font-weight: 700 !important;
           color: #000000 !important;
         }
         .style-code {
+          flex-shrink: 0;
           text-align: center;
-          padding: 0 1.5mm;
+          padding: 0 0.6mm;
           white-space: nowrap;
           font-weight: 500 !important;
           font-size: 9.0pt; /* +1.5px */
           color: #000000 !important;
         }
         .mrp {
+          flex-shrink: 0;
           text-align: right;
           font-size: 11.5pt; /* +1.5px */
           font-weight: 700 !important;
@@ -812,9 +816,26 @@ export function printBarcodeStickers(
           document.body.removeChild(a);
         }
 
+        function fitVariantLabels() {
+          document.querySelectorAll('.variants').forEach((el) => {
+            const full = el.getAttribute('data-full') || el.textContent || '';
+            el.textContent = full;
+            if (el.scrollWidth > el.clientWidth + 1 && full.length > 3) {
+              let cut = full.length - 1;
+              while (cut > 2) {
+                el.textContent = full.slice(0, cut) + '..';
+                if (el.scrollWidth <= el.clientWidth) break;
+                cut -= 1;
+              }
+            }
+          });
+        }
+
         // Auto trigger print dialog
         window.addEventListener('DOMContentLoaded', () => {
+          fitVariantLabels();
           setTimeout(() => {
+            fitVariantLabels();
             window.print();
           }, 350);
         });

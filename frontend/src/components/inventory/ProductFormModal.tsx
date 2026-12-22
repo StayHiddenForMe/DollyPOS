@@ -1509,7 +1509,7 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
                           {similarLoading
                             ? 'Checking similar...'
                             : (formData.selling_price > 0 || formData.purchase_price > 0)
-                            ? `Similar (${similarProducts.length}) • Closest Price`
+                            ? `Similar (${similarProducts.length}) • Name & Price`
                             : `Similar in Stock (${similarProducts.length})`}
                         </span>
                       </span>

@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useRef, useLayoutEffect } from 'react';
 import { formatDisplayName } from '../../utils/formatters';
 import {
   parseProductStyleCode,
@@ -33,6 +33,21 @@ export const BarcodeSticker: React.FC<BarcodeStickerProps> = ({
   const styleCodeText = parsed.styleCode || '';
   const rateText = formatStickerRate(mrp);
   const barData = generateCode128Bars(barcode);
+  const variantRef = useRef<HTMLDivElement>(null);
+
+  useLayoutEffect(() => {
+    const el = variantRef.current;
+    if (!el) return;
+    el.textContent = sizeColorText;
+    if (el.scrollWidth > el.clientWidth + 1 && sizeColorText.length > 3) {
+      let cut = sizeColorText.length - 1;
+      while (cut > 2) {
+        el.textContent = `${sizeColorText.slice(0, cut)}..`;
+        if (el.scrollWidth <= el.clientWidth) break;
+        cut -= 1;
+      }
+    }
+  }, [sizeColorText, styleCodeText, rateText]);
 
   return (
     <div 
@@ -49,15 +64,20 @@ export const BarcodeSticker: React.FC<BarcodeStickerProps> = ({
         {formatDisplayName(parsed.baseName)}
       </div>
 
-      {/* 2. Second Line: Direct Size : Color (Bold) | Short Code (Normal) | Rate (Bigger, Bold) */}
-      <div className="w-full grid grid-cols-[1fr_auto_1fr] items-center px-0.5 my-[4.5px] text-[11px] text-black leading-tight">
-        <div className="text-left truncate font-bold text-[12.5px]">
+      {/* 2. Second Line: Responsive Size:Color | Short Code | Rate */}
+      <div className="w-full flex items-center justify-between gap-x-1 px-0.5 my-[4.5px] text-[11px] text-black leading-tight">
+        <div
+          ref={variantRef}
+          className="flex-initial min-w-0 text-left whitespace-nowrap overflow-hidden font-bold text-[12.5px]"
+        >
           {sizeColorText}
         </div>
-        <div className="text-center px-1.5 whitespace-nowrap font-normal text-[11px]">
-          {styleCodeText}
-        </div>
-        <div className="text-right text-[15px] font-bold whitespace-nowrap">
+        {styleCodeText ? (
+          <div className="shrink-0 text-center px-0.5 whitespace-nowrap font-normal text-[11px]">
+            {styleCodeText}
+          </div>
+        ) : null}
+        <div className="shrink-0 text-right text-[15px] font-bold whitespace-nowrap">
           {rateText}
         </div>
       </div>

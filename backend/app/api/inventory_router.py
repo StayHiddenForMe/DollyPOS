@@ -5,6 +5,7 @@ from typing import List, Optional
 from datetime import datetime
 import io
 import math
+from difflib import SequenceMatcher
 from pydantic import BaseModel
 
 from app.core.database import get_db
@@ -397,22 +398,58 @@ def search_similar_products(
         if category_id:
             filters.append(Product.category_id == category_id)
 
-    candidates = (
+    query = (
         db.query(Product)
         .options(joinedload(Product.category), joinedload(Product.subcategory))
         .filter(*filters)
-        .order_by(desc(Product.id))
-        .limit(60)
-        .all()
     )
 
     q_lower = clean_q.lower()
     tokens_lower = [t.lower() for t in clean_q.split() if len(t) >= 2]
 
+    if has_name:
+        sql_rank_whens = [
+            (
+                or_(
+                    func.lower(Product.name) == q_lower,
+                    Product.barcode == clean_q,
+                    func.upper(Product.speed_dial_code) == clean_q.upper(),
+                ),
+                0,
+            ),
+            (Product.name.ilike(f"{clean_q}%"), 1),
+            (Product.name.ilike(f"%{clean_q}%"), 2),
+        ]
+        sql_tokens = [t.strip() for t in clean_q.split() if len(t.strip()) >= 2]
+        if len(sql_tokens) > 1:
+            sql_rank_whens.append(
+                (and_(*[Product.name.ilike(f"%{tok}%") for tok in sql_tokens[:4]]), 3)
+            )
+        sql_rank = case(*sql_rank_whens, else_=4)
+        if is_pg and len(clean_q) >= 3:
+            query = query.order_by(
+                sql_rank.asc(),
+                desc(func.word_similarity(clean_q, Product.name)),
+                desc(Product.id),
+            )
+        else:
+            query = query.order_by(sql_rank.asc(), desc(Product.id))
+        candidates = query.limit(150).all()
+    else:
+        candidates = query.order_by(desc(Product.id)).limit(100).all()
+
     def score_candidate(p: Product):
-        p_name = (p.name or "").lower()
-        # Name closeness tier: 0 exact, 1 prefix, 2 substring, 3 all tokens, 4 fuzzy
+        p_name = (p.name or "").strip().lower()
+        # Price closeness distance (smaller = closer)
+        price_dist = 0.0
+        if has_sell:
+            price_dist += abs((p.selling_price or 0.0) - selling_price) * 1.2
+        if has_buy:
+            price_dist += abs((p.purchase_price or 0.0) - purchase_price)
+        cat_penalty = 0 if (not category_id or p.category_id == category_id) else 1
+
         if has_name:
+            # Name closeness tier: 0 exact, 1 prefix, 2 substring, 3 all words, 4 fuzzy/attribute
             if p_name == q_lower:
                 name_tier = 0
             elif p_name.startswith(q_lower):
@@ -423,25 +460,54 @@ def search_similar_products(
                 name_tier = 3
             else:
                 name_tier = 4
-        else:
-            name_tier = 0
 
-        # Price closeness distance (smaller = closer)
-        price_dist = 0.0
-        if has_sell:
-            price_dist += abs((p.selling_price or 0.0) - selling_price) * 1.2
-        if has_buy:
-            price_dist += abs((p.purchase_price or 0.0) - purchase_price)
+            word_hits = sum(1 for tok in tokens_lower if tok in p_name) if tokens_lower else 0
+            str_ratio = SequenceMatcher(None, q_lower, p_name).ratio() if p_name else 0.0
+            # Name relevance ALWAYS ranks above price; price breaks ties within the same match tier
+            return (name_tier, -word_hits, -round(str_ratio, 3), cat_penalty, round(price_dist, 2), -p.id)
 
-        cat_penalty = 0 if (not category_id or p.category_id == category_id) else 1
-        # When price is entered, sort closest price match first within reasonable name relevance
-        if has_sell or has_buy:
-            exact_price_bucket = 0 if price_dist < 1.0 else (1 if price_dist <= 25.0 else 2)
-            return (exact_price_bucket, round(price_dist, 2), name_tier, cat_penalty, -p.id)
-        return (name_tier, cat_penalty, -p.id)
+        # Pure price-based similarity when name isn't typed yet
+        exact_price_bucket = 0 if price_dist < 1.0 else (1 if price_dist <= 25.0 else 2)
+        return (exact_price_bucket, round(price_dist, 2), cat_penalty, -p.id)
 
     candidates.sort(key=score_candidate)
-    top_items = candidates[:limit]
+
+    # Cap repetitive multi-size rows so 1 product with 12 sizes cannot crowd out other matches
+    top_items: List[Product] = []
+    skipped_variants: List[Product] = []
+    per_name_count: dict[str, int] = {}
+    seen_name_price: set[tuple] = set()
+
+    for p in candidates:
+        name_key = (p.name or "").strip().lower()
+        batch_key = (name_key, round(float(p.purchase_price or 0.0), 2), round(float(p.selling_price or 0.0), 2))
+        count_for_name = per_name_count.get(name_key, 0)
+        if batch_key not in seen_name_price and count_for_name < 2:
+            top_items.append(p)
+            seen_name_price.add(batch_key)
+            per_name_count[name_key] = count_for_name + 1
+            if len(top_items) >= limit:
+                break
+        else:
+            skipped_variants.append(p)
+
+    # Pass 2: if fewer than `limit` distinct items exist, fill remaining slots with size variants
+    if len(top_items) < limit:
+        for p in skipped_variants:
+            name_key = (p.name or "").strip().lower()
+            count_for_name = per_name_count.get(name_key, 0)
+            if count_for_name < 2 or not has_name:
+                top_items.append(p)
+                per_name_count[name_key] = count_for_name + 1
+                if len(top_items) >= limit:
+                    break
+        if len(top_items) < limit:
+            used_ids = {p.id for p in top_items}
+            for p in skipped_variants:
+                if p.id not in used_ids:
+                    top_items.append(p)
+                    if len(top_items) >= limit:
+                        break
 
     results = []
     for p in top_items:
