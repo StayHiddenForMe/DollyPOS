@@ -16,7 +16,7 @@
     },
     "android": {
       "package": "com.dollytoys.poscompanion",
-      "versionCode": 5,
+      "versionCode": 6,
       "backgroundColor": "#0f172a",
       "softwareKeyboardLayoutMode": "pan",
       "adaptiveIcon": {

@@ -104,6 +104,73 @@ def get_laptop_local_ip() -> str:
     except Exception:
         return "127.0.0.1"
 
+_MOBILE_LAN_ACTIVITY: Dict[str, Any] = {
+    "last_seen_ts": None,
+    "client_ip": None,
+    "endpoint": None,
+}
+_LAPTOP_IP_CACHE: Dict[str, Any] = {"ip": "127.0.0.1", "ts": 0.0}
+
+def record_mobile_lan_ping(client_ip: str, endpoint: str) -> None:
+    """Records direct LAN requests from Mobile Companion so desktop status bar shows live link state."""
+    _MOBILE_LAN_ACTIVITY["last_seen_ts"] = time.time()
+    _MOBILE_LAN_ACTIVITY["client_ip"] = client_ip
+    _MOBILE_LAN_ACTIVITY["endpoint"] = endpoint
+
+def get_mobile_link_health() -> Dict[str, Any]:
+    """Returns live Green/Yellow/Red mobile + Wi-Fi + Cloud Sync status for the desktop footer bulb."""
+    now_ts = time.time()
+    if now_ts - float(_LAPTOP_IP_CACHE.get("ts") or 0.0) > 15.0:
+        _LAPTOP_IP_CACHE["ip"] = get_laptop_local_ip()
+        _LAPTOP_IP_CACHE["ts"] = now_ts
+    laptop_ip = _LAPTOP_IP_CACHE["ip"] or "127.0.0.1"
+    wifi_online = bool(laptop_ip and not laptop_ip.startswith("127."))
+
+    last_ts = _MOBILE_LAN_ACTIVITY.get("last_seen_ts")
+    age_sec = int(max(0, round(now_ts - last_ts))) if last_ts else None
+    mobile_lan_active = bool(wifi_online and age_sec is not None and age_sec <= 220)
+
+    cloud_enabled = False
+    cloud_status = "IDLE"
+    last_cloud_sync_at = None
+    try:
+        from app.core.database import SessionLocal
+        db = SessionLocal()
+        try:
+            row = db.query(
+                StoreSettings.cloud_sync_enabled,
+                StoreSettings.cloud_sync_status,
+                StoreSettings.last_cloud_sync_at,
+            ).first()
+            if row:
+                cloud_enabled = bool(row[0])
+                cloud_status = str(row[1] or "IDLE").upper()
+                last_cloud_sync_at = (row[2].isoformat() + "Z") if row[2] else None
+        finally:
+            db.close()
+    except Exception:
+        pass
+
+    cloud_ok = bool(cloud_enabled and cloud_status in ("SUCCESS", "SYNCING"))
+    if mobile_lan_active:
+        bulb_state = "green"
+    elif wifi_online and cloud_ok:
+        bulb_state = "yellow"
+    else:
+        bulb_state = "red"
+
+    return {
+        "bulb_state": bulb_state,
+        "wifi_online": wifi_online,
+        "laptop_ip": laptop_ip,
+        "mobile_lan_active": mobile_lan_active,
+        "mobile_last_seen_sec": age_sec,
+        "mobile_client_ip": _MOBILE_LAN_ACTIVITY.get("client_ip"),
+        "cloud_sync_enabled": cloud_enabled,
+        "cloud_sync_status": cloud_status,
+        "last_cloud_sync_at": last_cloud_sync_at,
+    }
+
 
 # -------------------------------------------------------------
 # 1. Network & Pairing Info (Dynamic Store Name on Every Request)

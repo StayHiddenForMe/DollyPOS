@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useCallback } from 'react';
+import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import {
   View,
   Text,
@@ -10,7 +10,7 @@ import {
   Alert,
   Switch,
 } from 'react-native';
-import { X, Sparkles, Camera, Printer, Layers } from 'lucide-react-native';
+import { X, Sparkles, Camera, Printer, Layers, Lock, Unlock, Minimize2 } from 'lucide-react-native';
 import { ResponsiveModalShell } from './ResponsiveModalShell';
 import { BarcodeScannerModal } from './BarcodeScannerModal';
 import { api } from '../services/api';
@@ -38,8 +38,11 @@ interface ProductFormModalProps {
   products: InventoryItem[];
   printQueue: MobilePrintQueueItem[];
   sessionBarcodesRef: React.MutableRefObject<Set<string>>;
+  isMinimized?: boolean;
+  onMinimizeChange?: (minimized: boolean) => void;
+  onDraftNameChange?: (name: string) => void;
   onClose: () => void;
-  onSaved: (info: { message: string; sendToQueue: boolean; createdProduct?: any; isEdit: boolean }) => void;
+  onSaved: (info: { message: string; sendToQueue: boolean; createdProduct?: any; isEdit: boolean; keepOpen?: boolean }) => void;
 }
 
 export const ProductFormModal: React.FC<ProductFormModalProps> = ({
@@ -49,6 +52,9 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
   products,
   printQueue,
   sessionBarcodesRef,
+  isMinimized = false,
+  onMinimizeChange,
+  onDraftNameChange,
   onClose,
   onSaved,
 }) => {
@@ -80,9 +86,34 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
   const [queueCopies, setQueueCopies] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [scanOpen, setScanOpen] = useState(false);
+  const [inlineToast, setInlineToast] = useState<string | null>(null);
+
+  // Add-mode Field Locks (keep repeatable attributes across back-to-back adds)
+  const [lockCategory, setLockCategory] = useState(true);
+  const [lockShortCodes, setLockShortCodes] = useState(true);
+  const [lockSeasonGst, setLockSeasonGst] = useState(true);
+  const [lockTransport, setLockTransport] = useState(true);
+  const [lockAlert, setLockAlert] = useState(true);
+  const [lockVendor, setLockVendor] = useState(true);
+  const [lockSizes, setLockSizes] = useState(false);
+
+  const sessionInitRef = useRef<{ visible: boolean; editingId: number | null }>({
+    visible: false,
+    editingId: null,
+  });
 
   useEffect(() => {
-    if (!visible) return;
+    if (!visible) {
+      sessionInitRef.current = { visible: false, editingId: null };
+      setInlineToast(null);
+      return;
+    }
+    const curEditId = editingItem ? editingItem.id : null;
+    if (sessionInitRef.current.visible && sessionInitRef.current.editingId === curEditId) {
+      return;
+    }
+    sessionInitRef.current = { visible: true, editingId: curEditId };
+    setInlineToast(null);
     if (editingItem) {
       setProdName(editingItem.name || '');
       setProdBarcode(editingItem.barcode === '—' ? '' : editingItem.barcode || '');
@@ -131,8 +162,72 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
       setVariants([]);
       setSendToQueue(true);
       setQueueCopies('');
+      setLockCategory(true);
+      setLockShortCodes(true);
+      setLockSeasonGst(true);
+      setLockTransport(true);
+      setLockAlert(true);
+      setLockVendor(true);
+      setLockSizes(false);
     }
   }, [visible, editingItem]);
+
+  useEffect(() => {
+    if (onDraftNameChange) {
+      onDraftNameChange(prodName.trim());
+    }
+  }, [prodName, onDraftNameChange]);
+
+  const resetUnlockedForNext = useCallback(() => {
+    setProdName('');
+    setProdBarcode('');
+    setProdPurchase('');
+    setProdSelling('');
+    setProdColor('');
+    setProdSpeedDial('');
+    setSpeedDialError(null);
+    setQueueCopies('');
+    setProdStock('1');
+    if (!lockCategory) {
+      setProdCatId(undefined);
+      setProdSubcatId(undefined);
+    }
+    if (!lockShortCodes) setProdFabric('');
+    if (!lockSeasonGst) {
+      setProdSeason('All Season');
+      setProdGst(0);
+    }
+    if (!lockTransport) setProdTransport('');
+    if (!lockAlert) setProdAlert('3');
+    if (!lockVendor) setProdVendorCode('');
+    if (!lockSizes) {
+      setProdSize('');
+      setUseMultiSize(false);
+      setVariants([]);
+    } else if (useMultiSize) {
+      setVariants((prev) => prev.map((v) => ({ ...v, speedDial: '' })));
+    }
+  }, [lockCategory, lockShortCodes, lockSeasonGst, lockTransport, lockAlert, lockVendor, lockSizes, useMultiSize]);
+
+  const renderLockBtn = (locked: boolean, onToggle: () => void) => {
+    if (editingItem) return null;
+    return (
+      <TouchableOpacity
+        onPress={onToggle}
+        style={[styles.lockBtn, locked && styles.lockBtnActive]}
+        activeOpacity={0.65}
+      >
+        {locked ? (
+          <Lock size={11} color="#DB2777" />
+        ) : (
+          <Unlock size={11} color={themeColors.textMuted} />
+        )}
+        <Text style={[styles.lockBtnText, locked && styles.lockBtnTextActive]}>
+          {locked ? 'Locked' : 'Lock'}
+        </Text>
+      </TouchableOpacity>
+    );
+  };
 
   const selectedCategoryObj = useMemo(
     () => categories.find((c) => c.id === prodCatId),
@@ -214,7 +309,7 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
     }
   };
 
-  const handleSaveProduct = async () => {
+  const handleSaveProduct = async (keepOpen: boolean = false) => {
     if (!prodName.trim()) {
       Alert.alert('Required', 'Product Name is required.');
       return;
@@ -300,12 +395,19 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
           queue_copies: sendToQueue && !isNaN(parsedCopies) && parsedCopies > 0 ? parsedCopies : undefined,
         });
         if (res?.product?.barcode) sessionBarcodesRef.current.add(res.product.barcode);
+        const savedMsg = `Saved "${prodName.trim()}"${sendToQueue ? ' + Queued' : ''}`;
         onSaved({
-          message: `Saved "${prodName.trim()}"${sendToQueue ? ' + Queued' : ''}`,
+          message: savedMsg,
           sendToQueue,
           createdProduct: res?.product,
           isEdit: false,
+          keepOpen,
         });
+        if (keepOpen) {
+          resetUnlockedForNext();
+          setInlineToast(`${savedMsg} ? Locked fields kept`);
+          setTimeout(() => setInlineToast(null), 2600);
+        }
       }
     } catch (err: any) {
       Alert.alert('Save Failed', err?.response?.data?.detail || err.message || 'Could not save product');
@@ -319,23 +421,34 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
   return (
     <>
       <ResponsiveModalShell
-        visible={visible && !scanOpen}
-        onClose={onClose}
+        visible={visible && !isMinimized && !scanOpen}
+        onClose={() => (onMinimizeChange ? onMinimizeChange(true) : onClose())}
         cardStyle={{ backgroundColor: themeColors.card }}
       >
         <View style={{ maxHeight: '100%' }}>
           <View style={styles.modalHeader}>
-            <View>
+            <View style={{ flex: 1, paddingRight: 8 }}>
               <Text style={styles.modalTitle}>
                 {editingItem ? 'Update / Restock Item' : 'Add Product'}
               </Text>
               <Text style={styles.modalSub}>
-                {editingItem ? `Editing #${editingItem.barcode}` : '890 mobile series (501–999)'}
+                {editingItem ? `Editing #${editingItem.barcode}` : '890 mobile series (501–999) • Lock fields to bulk add'}
               </Text>
             </View>
-            <TouchableOpacity style={styles.closeBtn} onPress={onClose} activeOpacity={0.65}>
-              <X size={20} color={themeColors.textSecondary} />
-            </TouchableOpacity>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+              {onMinimizeChange && (
+                <TouchableOpacity
+                  style={styles.closeBtn}
+                  onPress={() => onMinimizeChange(true)}
+                  activeOpacity={0.65}
+                >
+                  <Minimize2 size={18} color={themeColors.brand[600]} />
+                </TouchableOpacity>
+              )}
+              <TouchableOpacity style={styles.closeBtn} onPress={onClose} activeOpacity={0.65}>
+                <X size={20} color={themeColors.textSecondary} />
+              </TouchableOpacity>
+            </View>
           </View>
 
           <ScrollView contentContainerStyle={styles.formContent} keyboardShouldPersistTaps="handled">
@@ -381,7 +494,10 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
 
             {/* Category + Subcategory */}
             <View style={styles.inputGroup}>
-              <Text style={styles.fieldLabel}>Category</Text>
+              <View style={styles.labelRow}>
+                <Text style={styles.fieldLabel}>Category</Text>
+                {renderLockBtn(lockCategory, () => setLockCategory((v) => !v))}
+              </View>
               <ScrollView horizontal showsHorizontalScrollIndicator={false} keyboardShouldPersistTaps="handled" contentContainerStyle={styles.catScroll}>
                 {categories.map((c) => {
                   const active = prodCatId === c.id;
@@ -425,7 +541,10 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
 
             {/* Short Codes */}
             <View style={styles.inputGroup}>
-              <Text style={styles.fieldLabel}>Style Short Codes</Text>
+              <View style={styles.labelRow}>
+                <Text style={styles.fieldLabel}>Style Short Codes</Text>
+                {renderLockBtn(lockShortCodes, () => setLockShortCodes((v) => !v))}
+              </View>
               <ScrollView horizontal showsHorizontalScrollIndicator={false} keyboardShouldPersistTaps="handled" contentContainerStyle={styles.catScroll}>
                 {SHORT_CODE_PRESETS.map((sc) => {
                   const active = selectedShortCodes.has(sc);
@@ -451,18 +570,21 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
               />
             </View>
 
-            {/* Multi-Size Toggle */}
+            {/* Multi-Size Toggle + Size Lock */}
             {!editingItem && (
               <View style={styles.switchRow}>
-                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flex: 1 }}>
                   <Layers size={16} color={themeColors.brand[600]} />
                   <Text style={styles.fieldLabelInline}>Set Breakdown (Multi-Size)</Text>
                 </View>
-                <Switch
-                  value={useMultiSize}
-                  onValueChange={setUseMultiSize}
-                  trackColor={{ true: themeColors.brand[600] }}
-                />
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                  {renderLockBtn(lockSizes, () => setLockSizes((v) => !v))}
+                  <Switch
+                    value={useMultiSize}
+                    onValueChange={setUseMultiSize}
+                    trackColor={{ true: themeColors.brand[600] }}
+                  />
+                </View>
               </View>
             )}
 
@@ -524,7 +646,10 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
               </View>
             ) : (
               <View style={styles.inputGroup}>
-                <Text style={styles.fieldLabel}>Size</Text>
+                <View style={styles.labelRow}>
+                  <Text style={styles.fieldLabel}>Size</Text>
+                  {renderLockBtn(lockSizes, () => setLockSizes((v) => !v))}
+                </View>
                 <ScrollView horizontal showsHorizontalScrollIndicator={false} keyboardShouldPersistTaps="handled" contentContainerStyle={styles.catScroll}>
                   {SIZE_PRESETS.map((sz) => {
                     const active = prodSize === sz;
@@ -581,7 +706,10 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
 
             {/* Season & GST */}
             <View style={styles.inputGroup}>
-              <Text style={styles.fieldLabel}>Season & GST %</Text>
+              <View style={styles.labelRow}>
+                <Text style={styles.fieldLabel}>Season & GST %</Text>
+                {renderLockBtn(lockSeasonGst, () => setLockSeasonGst((v) => !v))}
+              </View>
               <ScrollView horizontal showsHorizontalScrollIndicator={false} keyboardShouldPersistTaps="handled" contentContainerStyle={styles.catScroll}>
                 {SEASON_PRESETS.map((s) => (
                   <TouchableOpacity
@@ -621,7 +749,10 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
                 />
               </View>
               <View style={styles.halfField}>
-                <Text style={styles.fieldLabel}>Transport (₹)</Text>
+                <View style={styles.labelRow}>
+                  <Text style={styles.fieldLabel}>Transport (₹)</Text>
+                  {renderLockBtn(lockTransport, () => setLockTransport((v) => !v))}
+                </View>
                 <TextInput
                   style={styles.inputField}
                   placeholder="0"
@@ -712,7 +843,10 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
                   />
                 </View>
                 <View style={styles.halfField}>
-                  <Text style={styles.fieldLabel}>Min Alert</Text>
+                  <View style={styles.labelRow}>
+                    <Text style={styles.fieldLabel}>Min Alert</Text>
+                    {renderLockBtn(lockAlert, () => setLockAlert((v) => !v))}
+                  </View>
                   <TextInput
                     style={styles.inputField}
                     placeholder="3"
@@ -729,7 +863,10 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
             {/* Vendor & Speed Dial */}
             <View style={styles.rowInputs}>
               <View style={styles.halfField}>
-                <Text style={styles.fieldLabel}>Vendor Code</Text>
+                <View style={styles.labelRow}>
+                  <Text style={styles.fieldLabel}>Vendor Code</Text>
+                  {renderLockBtn(lockVendor, () => setLockVendor((v) => !v))}
+                </View>
                 <TextInput
                   style={styles.inputField}
                   placeholder="Optional"
@@ -786,20 +923,49 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
               )}
             </View>
 
-            <TouchableOpacity
-              style={[styles.saveProdBtn, isSubmitting && styles.btnDisabled]}
-              onPress={handleSaveProduct}
-              disabled={isSubmitting}
-              activeOpacity={0.8}
-            >
-              {isSubmitting ? (
-                <ActivityIndicator color="#ffffff" />
-              ) : (
-                <Text style={styles.saveProdBtnText}>
-                  {editingItem ? 'Update Product' : 'Save Product'}
-                </Text>
-              )}
-            </TouchableOpacity>
+            {inlineToast ? (
+              <View style={styles.inlineToastBox}>
+                <Text style={styles.inlineToastText}>{inlineToast}</Text>
+              </View>
+            ) : null}
+
+            {editingItem ? (
+              <TouchableOpacity
+                style={[styles.saveProdBtn, isSubmitting && styles.btnDisabled]}
+                onPress={() => handleSaveProduct(false)}
+                disabled={isSubmitting}
+                activeOpacity={0.8}
+              >
+                {isSubmitting ? (
+                  <ActivityIndicator color="#ffffff" />
+                ) : (
+                  <Text style={styles.saveProdBtnText}>Update Product</Text>
+                )}
+              </TouchableOpacity>
+            ) : (
+              <View style={styles.saveBtnRow}>
+                <TouchableOpacity
+                  style={[styles.saveNextBtn, isSubmitting && styles.btnDisabled]}
+                  onPress={() => handleSaveProduct(true)}
+                  disabled={isSubmitting}
+                  activeOpacity={0.8}
+                >
+                  <Text style={styles.saveNextBtnText}>Save &amp; Add Next</Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  style={[styles.saveProdBtn, { flex: 1, marginTop: 0 }, isSubmitting && styles.btnDisabled]}
+                  onPress={() => handleSaveProduct(false)}
+                  disabled={isSubmitting}
+                  activeOpacity={0.8}
+                >
+                  {isSubmitting ? (
+                    <ActivityIndicator color="#ffffff" />
+                  ) : (
+                    <Text style={styles.saveProdBtnText}>Save Product</Text>
+                  )}
+                </TouchableOpacity>
+              </View>
+            )}
           </ScrollView>
         </View>
       </ResponsiveModalShell>
@@ -939,4 +1105,45 @@ const createStyles = (themeColors: any, isDark: boolean) =>
     },
     btnDisabled: { opacity: 0.6 },
     saveProdBtnText: { color: '#ffffff', fontSize: 14, fontWeight: '900' },
+    saveBtnRow: { flexDirection: 'row', gap: 10, marginTop: 4 },
+    saveNextBtn: {
+      flex: 1,
+      backgroundColor: '#0F172A',
+      paddingVertical: 13,
+      borderRadius: 12,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    saveNextBtnText: { color: '#ffffff', fontSize: 13.5, fontWeight: '900' },
+    lockBtn: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 3,
+      paddingHorizontal: 7,
+      paddingVertical: 2,
+      borderRadius: 7,
+      backgroundColor: themeColors.surfaceSubtle,
+      borderWidth: 1,
+      borderColor: themeColors.cardBorder,
+    },
+    lockBtnActive: {
+      backgroundColor: isDark ? '#500724' : '#FDF2F8',
+      borderColor: isDark ? '#831843' : '#FBCFE8',
+    },
+    lockBtnText: { fontSize: 10, fontWeight: '700', color: themeColors.textMuted },
+    lockBtnTextActive: { color: '#DB2777' },
+    inlineToastBox: {
+      backgroundColor: isDark ? '#064E3B' : '#ECFDF5',
+      borderWidth: 1,
+      borderColor: isDark ? '#065F46' : '#A7F3D0',
+      borderRadius: 10,
+      paddingHorizontal: 12,
+      paddingVertical: 8,
+    },
+    inlineToastText: {
+      fontSize: 12,
+      fontWeight: '800',
+      color: isDark ? '#6EE7B7' : '#047857',
+      textAlign: 'center',
+    },
   });

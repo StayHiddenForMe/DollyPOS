@@ -1796,3 +1796,504 @@ def export_inventory_excel(
         headers={"Content-Disposition": f"attachment; filename={filename}"}
     )
 
+
+def _aggregate_product_and_category_sales(db: Session, start_dt: Optional[datetime], end_dt: Optional[datetime]) -> Dict[str, Any]:
+    # Aggregates EVERY product sold/returned and every Category -> Subcategory sales breakdown with zero Top-N cap.
+    inv_q = db.query(Invoice).options(joinedload(Invoice.items)).filter(
+        Invoice.is_cancelled == False,
+        Invoice.is_held == False,
+    )
+    ret_q = db.query(ReturnOrder).options(joinedload(ReturnOrder.items))
+    if start_dt and end_dt:
+        inv_q = inv_q.filter(Invoice.created_at >= start_dt, Invoice.created_at <= end_dt)
+        ret_q = ret_q.filter(ReturnOrder.created_at >= start_dt, ReturnOrder.created_at <= end_dt)
+
+    invoices = inv_q.all()
+    returns = ret_q.all()
+
+    relevant_pids = set()
+    relevant_barcodes = set()
+    for inv in invoices:
+        for itm in inv.items:
+            if itm.product_id:
+                relevant_pids.add(itm.product_id)
+            elif itm.barcode:
+                relevant_barcodes.add(itm.barcode)
+    for ret in returns:
+        for ritm in ret.items:
+            if ritm.product_id:
+                relevant_pids.add(ritm.product_id)
+            elif ritm.barcode:
+                relevant_barcodes.add(ritm.barcode)
+
+    prod_by_id: Dict[int, Product] = {}
+    prod_by_barcode: Dict[str, Product] = {}
+    if relevant_pids or relevant_barcodes:
+        conds = []
+        if relevant_pids:
+            conds.append(Product.id.in_(relevant_pids))
+        if relevant_barcodes:
+            conds.append(Product.barcode.in_(relevant_barcodes))
+        from sqlalchemy import or_ as sa_or
+        prods = db.query(Product).options(
+            joinedload(Product.category),
+            joinedload(Product.subcategory),
+        ).filter(sa_or(*conds)).all()
+        for p in prods:
+            prod_by_id[p.id] = p
+            if p.barcode:
+                prod_by_barcode[p.barcode] = p
+
+    prod_stats: Dict[str, Dict[str, Any]] = {}
+    cat_stats: Dict[int, Dict[str, Any]] = {}
+    subcat_stats: Dict[tuple, Dict[str, Any]] = {}
+
+    def resolve_prod_and_cat(pid: Optional[int], barcode: Optional[str]):
+        p = prod_by_id.get(pid) if pid else None
+        if not p and barcode:
+            p = prod_by_barcode.get(barcode)
+        cid = (p.category_id if p and p.category_id else 0)
+        cname = (p.category.name if p and p.category else "Unassigned / Custom")
+        sid = (p.subcategory_id if p and p.subcategory_id else 0)
+        sname = (p.subcategory.name if p and p.subcategory else "General")
+        return p, cid, cname, sid, sname
+
+    def ensure_cat_sub(cid: int, cname: str, sid: int, sname: str):
+        if cid not in cat_stats:
+            cat_stats[cid] = {
+                "category_id": cid,
+                "category_name": cname,
+                "bill_ids": set(),
+                "product_keys": set(),
+                "qty_sold": 0,
+                "returned_qty": 0,
+                "gross_sales": 0.0,
+                "discount_amount": 0.0,
+                "returns_amount": 0.0,
+                "tax_amount": 0.0,
+                "returned_tax": 0.0,
+                "cogs": 0.0,
+                "returned_cogs": 0.0,
+            }
+        key = (cid, sid)
+        if key not in subcat_stats:
+            subcat_stats[key] = {
+                "category_id": cid,
+                "category_name": cname,
+                "subcategory_id": sid,
+                "subcategory_name": sname,
+                "bill_ids": set(),
+                "product_keys": set(),
+                "qty_sold": 0,
+                "returned_qty": 0,
+                "gross_sales": 0.0,
+                "discount_amount": 0.0,
+                "returns_amount": 0.0,
+                "tax_amount": 0.0,
+                "returned_tax": 0.0,
+                "cogs": 0.0,
+                "returned_cogs": 0.0,
+            }
+        return cat_stats[cid], subcat_stats[key]
+
+    def ensure_product_row(p: Optional[Product], pid: Optional[int], item_name: str, barcode: Optional[str], size: Optional[str], color: Optional[str], cid: int, cname: str, sid: int, sname: str):
+        pkey = f"id:{p.id}" if p else (f"id:{pid}" if pid else f"raw:{(item_name or '').strip().lower()}|{(barcode or '').strip()}|{(size or '').strip()}|{(color or '').strip()}")
+        if pkey not in prod_stats:
+            prod_stats[pkey] = {
+                "product_key": pkey,
+                "product_id": p.id if p else pid,
+                "product_name": (p.name if p else item_name) or "Unknown Product",
+                "barcode": (p.barcode if p else barcode) or "-",
+                "size": (p.size if p else size) or "",
+                "color": (p.color if p else color) or "",
+                "category_id": cid,
+                "category_name": cname,
+                "subcategory_id": sid,
+                "subcategory_name": sname,
+                "bill_ids": set(),
+                "qty_sold": 0,
+                "returned_qty": 0,
+                "gross_sales": 0.0,
+                "discount_amount": 0.0,
+                "returns_amount": 0.0,
+                "tax_amount": 0.0,
+                "returned_tax": 0.0,
+                "cogs": 0.0,
+                "returned_cogs": 0.0,
+                "current_stock": int(p.stock_quantity or 0) if p else 0,
+            }
+        return pkey, prod_stats[pkey]
+
+    for inv in invoices:
+        is_exch = getattr(inv, "discount_type", None) == "RETURN_EXCHANGE"
+        bill_disc = float(inv.discount_amount or 0.0) if not is_exch else 0.0
+        inv_pre_tax_sum = sum(float(x.total_price or 0.0) for x in inv.items)
+        for itm in inv.items:
+            qty = int(itm.quantity or 0)
+            p, cid, cname, sid, sname = resolve_prod_and_cat(itm.product_id, itm.barcode)
+            pkey, p_row = ensure_product_row(p, itm.product_id, itm.item_name, itm.barcode, itm.size, itm.color, cid, cname, sid, sname)
+            c_row, s_row = ensure_cat_sub(cid, cname, sid, sname)
+
+            line_pre_tax = float(itm.total_price or 0.0)
+            item_disc_share = (bill_disc * (line_pre_tax / inv_pre_tax_sum)) if (bill_disc > 0 and inv_pre_tax_sum > 0) else 0.0
+            line_tax = float(itm.tax_amount or 0.0)
+            # Match Financial P&L exact COGS rule: honour recorded item cost_price even when 0.0
+            if itm.cost_price is not None:
+                unit_cost = float(itm.cost_price)
+            elif p:
+                unit_cost = float(p.average_landed_cost or ((p.purchase_price or 0.0) + (getattr(p, "transportation_cost", 0.0) or 0.0)))
+            else:
+                unit_cost = 0.0
+            line_cogs = unit_cost * qty
+
+            for bucket in (p_row, c_row, s_row):
+                bucket["bill_ids"].add(inv.id)
+                bucket["qty_sold"] += qty
+                bucket["gross_sales"] += line_pre_tax
+                bucket["discount_amount"] += item_disc_share
+                bucket["tax_amount"] += line_tax
+                bucket["cogs"] += line_cogs
+            c_row["product_keys"].add(pkey)
+            s_row["product_keys"].add(pkey)
+
+    for ret in returns:
+        for ritm in ret.items:
+            qty = int(ritm.quantity or 0)
+            p, cid, cname, sid, sname = resolve_prod_and_cat(ritm.product_id, ritm.barcode)
+            pkey, p_row = ensure_product_row(p, ritm.product_id, ritm.item_name, ritm.barcode, p.size if p else None, p.color if p else None, cid, cname, sid, sname)
+            c_row, s_row = ensure_cat_sub(cid, cname, sid, sname)
+
+            r_amt = float(ritm.refund_price or 0.0) * qty
+            r_tax = float(ritm.tax_amount or 0.0)
+            if r_tax <= 0.0 and ritm.tax_percent:
+                r_tax = round((float(ritm.refund_price or 0.0) * float(ritm.tax_percent) / 100.0) * qty, 2)
+
+            r_cogs = 0.0
+            if ritm.restocked:
+                if p:
+                    u_cost = float(p.average_landed_cost or ((p.purchase_price or 0.0) + (getattr(p, "transportation_cost", 0.0) or 0.0)))
+                    r_cogs = u_cost * qty
+
+            for bucket in (p_row, c_row, s_row):
+                bucket["returned_qty"] += qty
+                bucket["returns_amount"] += r_amt
+                bucket["returned_tax"] += r_tax
+                bucket["returned_cogs"] += r_cogs
+            c_row["product_keys"].add(pkey)
+            s_row["product_keys"].add(pkey)
+
+    products_list = []
+    for row in prod_stats.values():
+        net_qty = max(0, row["qty_sold"] - row["returned_qty"])
+        net_sales = round(max(0.0, row["gross_sales"] - row["discount_amount"] - row["returns_amount"]), 2)
+        net_cogs = round(max(0.0, row["cogs"] - row["returned_cogs"]), 2)
+        net_tax = round(max(0.0, row["tax_amount"] - row["returned_tax"]), 2)
+        profit = round(net_sales - net_cogs, 2)
+        margin_pct = round((profit / net_sales) * 100.0, 2) if net_sales > 0 else 0.0
+        avg_rate = round(row["gross_sales"] / row["qty_sold"], 2) if row["qty_sold"] > 0 else 0.0
+        products_list.append({
+            "product_id": row["product_id"],
+            "product_name": row["product_name"],
+            "barcode": row["barcode"],
+            "size": row["size"],
+            "color": row["color"],
+            "category_id": row["category_id"],
+            "category_name": row["category_name"],
+            "subcategory_id": row["subcategory_id"],
+            "subcategory_name": row["subcategory_name"],
+            "bill_count": len(row["bill_ids"]),
+            "qty_sold": row["qty_sold"],
+            "returned_qty": row["returned_qty"],
+            "net_qty": net_qty,
+            "avg_rate": avg_rate,
+            "gross_sales": round(row["gross_sales"], 2),
+            "returns_amount": round(row["returns_amount"], 2),
+            "tax_amount": net_tax,
+            "net_sales": net_sales,
+            "cogs": net_cogs,
+            "gross_profit": profit,
+            "margin_percent": margin_pct,
+            "current_stock": row["current_stock"],
+        })
+    products_list.sort(key=lambda x: (x["net_sales"], x["net_qty"]), reverse=True)
+
+    total_store_net_sales = sum(p["net_sales"] for p in products_list)
+
+    def finalize_group_rows(raw_values):
+        out = []
+        for row in raw_values:
+            net_qty = max(0, row["qty_sold"] - row["returned_qty"])
+            net_sales = round(max(0.0, row["gross_sales"] - row["discount_amount"] - row["returns_amount"]), 2)
+            net_cogs = round(max(0.0, row["cogs"] - row["returned_cogs"]), 2)
+            net_tax = round(max(0.0, row["tax_amount"] - row["returned_tax"]), 2)
+            profit = round(net_sales - net_cogs, 2)
+            margin_pct = round((profit / net_sales) * 100.0, 2) if net_sales > 0 else 0.0
+            share_pct = round((net_sales / total_store_net_sales) * 100.0, 2) if total_store_net_sales > 0 else 0.0
+            item = {
+                "category_id": row["category_id"],
+                "category_name": row["category_name"],
+                "sku_count": len(row["product_keys"]),
+                "bill_count": len(row["bill_ids"]),
+                "qty_sold": row["qty_sold"],
+                "returned_qty": row["returned_qty"],
+                "net_qty": net_qty,
+                "gross_sales": round(row["gross_sales"], 2),
+                "returns_amount": round(row["returns_amount"], 2),
+                "tax_amount": net_tax,
+                "net_sales": net_sales,
+                "cogs": net_cogs,
+                "gross_profit": profit,
+                "margin_percent": margin_pct,
+                "sales_share_pct": share_pct,
+            }
+            if "subcategory_name" in row:
+                item["subcategory_id"] = row["subcategory_id"]
+                item["subcategory_name"] = row["subcategory_name"]
+            out.append(item)
+        out.sort(key=lambda x: (x["net_sales"], x["net_qty"]), reverse=True)
+        return out
+
+    categories_list = finalize_group_rows(cat_stats.values())
+    subcategories_list = finalize_group_rows(subcat_stats.values())
+
+    return {
+        "products": products_list,
+        "categories": categories_list,
+        "subcategories": subcategories_list,
+    }
+
+
+def _apply_excel_table_styling(ws, header_row_idx: int, total_row_idx: Optional[int] = None):
+    from openpyxl.styles import Font, PatternFill, Alignment
+    from openpyxl.utils import get_column_letter
+
+    header_fill = PatternFill(start_color="1E293B", end_color="1E293B", fill_type="solid")
+    header_font = Font(bold=True, color="FFFFFF", size=10)
+    for cell in ws[header_row_idx]:
+        cell.fill = header_fill
+        cell.font = header_font
+        cell.alignment = Alignment(horizontal="center", vertical="center")
+
+    if total_row_idx:
+        tot_fill = PatternFill(start_color="FCE7F3", end_color="FCE7F3", fill_type="solid")
+        tot_font = Font(bold=True, color="831843", size=10)
+        for cell in ws[total_row_idx]:
+            cell.fill = tot_fill
+            cell.font = tot_font
+
+    for col_idx, col_cells in enumerate(ws.columns, start=1):
+        max_len = 0
+        for c in col_cells:
+            val = str(c.value or "")
+            if len(val) > max_len:
+                max_len = len(val)
+        ws.column_dimensions[get_column_letter(col_idx)].width = min(max(max_len + 4, 12), 42)
+
+
+@router.get("/product-sales")
+def get_product_sales_report(
+    period: str = Query("monthly", description="daily, monthly, last_month, yearly, all, custom"),
+    start_date: Optional[str] = Query(None),
+    end_date: Optional[str] = Query(None),
+    q: Optional[str] = Query(None),
+    category_id: Optional[int] = Query(None),
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db)
+):
+    start_dt, end_dt = resolve_report_dates(period, start_date, end_date)
+    agg = _aggregate_product_and_category_sales(db, start_dt, end_dt)
+    items = agg["products"]
+
+    real_cat_id = None if (category_id is None or hasattr(category_id, "default")) else category_id
+    if real_cat_id is not None:
+        items = [it for it in items if it["category_id"] == real_cat_id]
+
+    raw_q = "" if (q is None or hasattr(q, "default")) else str(q)
+    clean_q = raw_q.strip().lower()
+    if clean_q:
+        items = [
+            it for it in items
+            if clean_q in (it["product_name"] or "").lower()
+            or clean_q in (it["barcode"] or "").lower()
+            or clean_q in (it["size"] or "").lower()
+            or clean_q in (it["color"] or "").lower()
+            or clean_q in (it["category_name"] or "").lower()
+            or clean_q in (it["subcategory_name"] or "").lower()
+        ]
+
+    total_qty = sum(i["qty_sold"] for i in items)
+    total_ret = sum(i["returned_qty"] for i in items)
+    total_net_qty = sum(i["net_qty"] for i in items)
+    total_gross = round(sum(i["gross_sales"] for i in items), 2)
+    total_net_sales = round(sum(i["net_sales"] for i in items), 2)
+    total_cogs = round(sum(i["cogs"] for i in items), 2)
+    total_profit = round(sum(i["gross_profit"] for i in items), 2)
+    margin_pct = round((total_profit / total_net_sales) * 100.0, 2) if total_net_sales > 0 else 0.0
+
+    date_label = f"{convert_utc_to_ist(start_dt).strftime('%d-%m-%Y')} to {convert_utc_to_ist(end_dt).strftime('%d-%m-%Y')}" if (start_dt and end_dt) else "All-Time"
+
+    return {
+        "period": period,
+        "date_label": date_label,
+        "summary": {
+            "product_count": len(items),
+            "qty_sold": total_qty,
+            "returned_qty": total_ret,
+            "net_qty": total_net_qty,
+            "gross_sales": total_gross,
+            "net_sales": total_net_sales,
+            "cogs": total_cogs,
+            "gross_profit": total_profit,
+            "margin_percent": margin_pct,
+        },
+        "items": items,
+    }
+
+
+@router.get("/export/product-sales-excel")
+def export_product_sales_excel(
+    period: str = Query("monthly", description="daily, monthly, last_month, yearly, all, custom"),
+    start_date: Optional[str] = Query(None),
+    end_date: Optional[str] = Query(None),
+    q: Optional[str] = Query(None),
+    category_id: Optional[int] = Query(None),
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db)
+):
+    data = get_product_sales_report(period=period, start_date=start_date, end_date=end_date, q=q, category_id=category_id, current_user=current_user, db=db)
+    items = data["items"]
+    s = data["summary"]
+    raw_q = "" if (q is None or hasattr(q, "default")) else str(q).strip()
+
+    import openpyxl
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "Product Sales"
+
+    ws.append(["DOLLY TOYS & KIDS WEAR - ITEM-WISE PRODUCT SALES REPORT"])
+    ws.append(["Period:", data["date_label"], "Filter:", raw_q or "All Products"])
+    ws.append(["Generated At:", get_ist_now().strftime("%d-%m-%Y %I:%M %p")])
+    ws.append([])
+
+    headers = [
+        "Product Name", "Size", "Color", "Barcode", "Category", "Subcategory",
+        "Bills", "Qty Sold", "Returned Qty", "Net Qty", "Avg Rate (Rs.)",
+        "Gross Sales (Rs.)", "Returns (Rs.)", "Tax GST (Rs.)", "Net Sales (Rs.)",
+        "COGS (Rs.)", "Gross Profit (Rs.)", "Margin %", "Stock Left"
+    ]
+    ws.append(headers)
+    header_row_idx = ws.max_row
+
+    for it in items:
+        ws.append([
+            it["product_name"], it["size"] or "-", it["color"] or "-", it["barcode"],
+            it["category_name"], it["subcategory_name"],
+            it["bill_count"], it["qty_sold"], it["returned_qty"], it["net_qty"], it["avg_rate"],
+            it["gross_sales"], it["returns_amount"], it["tax_amount"], it["net_sales"],
+            it["cogs"], it["gross_profit"], f"{it['margin_percent']}%", it["current_stock"]
+        ])
+
+    ws.append([
+        f"TOTAL ({s['product_count']} Products)", "", "", "", "", "",
+        "-", s["qty_sold"], s["returned_qty"], s["net_qty"], "-",
+        s["gross_sales"], round(sum(i["returns_amount"] for i in items), 2),
+        round(sum(i["tax_amount"] for i in items), 2), s["net_sales"],
+        s["cogs"], s["gross_profit"], f"{s['margin_percent']}%", "-"
+    ])
+    total_row_idx = ws.max_row
+    _apply_excel_table_styling(ws, header_row_idx, total_row_idx)
+
+    output = io.BytesIO()
+    wb.save(output)
+    output.seek(0)
+    filename = f"DollyToys_ProductSales_{period}_{datetime.now().strftime('%Y%m%d_%H%M%S')}.xlsx"
+    return StreamingResponse(
+        output,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": f"attachment; filename={filename}"}
+    )
+
+
+@router.get("/export/category-sales-excel")
+def export_category_sales_excel(
+    period: str = Query("monthly", description="daily, monthly, last_month, yearly, all, custom"),
+    start_date: Optional[str] = Query(None),
+    end_date: Optional[str] = Query(None),
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db)
+):
+    start_dt, end_dt = resolve_report_dates(period, start_date, end_date)
+    agg = _aggregate_product_and_category_sales(db, start_dt, end_dt)
+    cats = agg["categories"]
+    subcats = agg["subcategories"]
+    date_label = f"{convert_utc_to_ist(start_dt).strftime('%d-%m-%Y')} to {convert_utc_to_ist(end_dt).strftime('%d-%m-%Y')}" if (start_dt and end_dt) else "All-Time"
+
+    import openpyxl
+    wb = openpyxl.Workbook()
+
+    ws1 = wb.active
+    ws1.title = "Category Sales"
+    ws1.append(["DOLLY TOYS & KIDS WEAR - CATEGORY SALES SUMMARY"])
+    ws1.append(["Period:", date_label, "Generated At:", get_ist_now().strftime("%d-%m-%Y %I:%M %p")])
+    ws1.append([])
+    ws1.append([
+        "Category", "Unique SKUs Sold", "Bills", "Qty Sold", "Returned Qty", "Net Qty",
+        "Gross Sales (Rs.)", "Returns (Rs.)", "GST Tax (Rs.)", "Net Sales (Rs.)",
+        "COGS (Rs.)", "Gross Profit (Rs.)", "Margin %", "Sales Share %"
+    ])
+    h1 = ws1.max_row
+    for c in cats:
+        ws1.append([
+            c["category_name"], c["sku_count"], c["bill_count"], c["qty_sold"], c["returned_qty"], c["net_qty"],
+            c["gross_sales"], c["returns_amount"], c["tax_amount"], c["net_sales"],
+            c["cogs"], c["gross_profit"], f"{c['margin_percent']}%", f"{c['sales_share_pct']}%"
+        ])
+    tot_net_sales = round(sum(c["net_sales"] for c in cats), 2)
+    tot_cogs = round(sum(c["cogs"] for c in cats), 2)
+    tot_profit = round(sum(c["gross_profit"] for c in cats), 2)
+    tot_margin = round((tot_profit / tot_net_sales) * 100.0, 2) if tot_net_sales > 0 else 0.0
+    ws1.append([
+        f"TOTAL ({len(cats)} Categories)", sum(c["sku_count"] for c in cats), "-",
+        sum(c["qty_sold"] for c in cats), sum(c["returned_qty"] for c in cats), sum(c["net_qty"] for c in cats),
+        round(sum(c["gross_sales"] for c in cats), 2), round(sum(c["returns_amount"] for c in cats), 2),
+        round(sum(c["tax_amount"] for c in cats), 2), tot_net_sales,
+        tot_cogs, tot_profit, f"{tot_margin}%", "100%" if tot_net_sales > 0 else "0%"
+    ])
+    _apply_excel_table_styling(ws1, h1, ws1.max_row)
+
+    ws2 = wb.create_sheet("Category & Subcategory")
+    ws2.append(["DOLLY TOYS & KIDS WEAR - CATEGORY & SUBCATEGORY SALES BREAKDOWN"])
+    ws2.append(["Period:", date_label, "Generated At:", get_ist_now().strftime("%d-%m-%Y %I:%M %p")])
+    ws2.append([])
+    ws2.append([
+        "Category", "Subcategory", "Unique SKUs Sold", "Bills", "Qty Sold", "Returned Qty", "Net Qty",
+        "Gross Sales (Rs.)", "Returns (Rs.)", "GST Tax (Rs.)", "Net Sales (Rs.)",
+        "COGS (Rs.)", "Gross Profit (Rs.)", "Margin %", "Store Share %"
+    ])
+    h2 = ws2.max_row
+    for sc in subcats:
+        ws2.append([
+            sc["category_name"], sc["subcategory_name"], sc["sku_count"], sc["bill_count"],
+            sc["qty_sold"], sc["returned_qty"], sc["net_qty"],
+            sc["gross_sales"], sc["returns_amount"], sc["tax_amount"], sc["net_sales"],
+            sc["cogs"], sc["gross_profit"], f"{sc['margin_percent']}%", f"{sc['sales_share_pct']}%"
+        ])
+    ws2.append([
+        "TOTAL", f"({len(subcats)} Subcategories)", sum(s["sku_count"] for s in subcats), "-",
+        sum(s["qty_sold"] for s in subcats), sum(s["returned_qty"] for s in subcats), sum(s["net_qty"] for s in subcats),
+        round(sum(s["gross_sales"] for s in subcats), 2), round(sum(s["returns_amount"] for s in subcats), 2),
+        round(sum(s["tax_amount"] for s in subcats), 2), tot_net_sales,
+        tot_cogs, tot_profit, f"{tot_margin}%", "100%" if tot_net_sales > 0 else "0%"
+    ])
+    _apply_excel_table_styling(ws2, h2, ws2.max_row)
+
+    output = io.BytesIO()
+    wb.save(output)
+    output.seek(0)
+    filename = f"DollyToys_CategorySubcategorySales_{period}_{datetime.now().strftime('%Y%m%d_%H%M%S')}.xlsx"
+    return StreamingResponse(
+        output,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": f"attachment; filename={filename}"}
+    )
+

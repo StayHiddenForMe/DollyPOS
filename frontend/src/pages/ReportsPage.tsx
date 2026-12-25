@@ -1,4 +1,5 @@
 import { CustomDateRangePicker } from '../components/reports/CustomDateRangePicker';
+import { ProductSalesTab } from '../components/reports/ProductSalesTab';
 import React, { useState, useEffect } from 'react';
 import api from '../utils/api';
 import { Category } from '../types';
@@ -43,7 +44,7 @@ import { formatINR } from '../utils/formatters';
 import { printPnlReport } from '../utils/printPnlReport';
 
 export const ReportsPage: React.FC = () => {
-  const [activeTab, setActiveTab] = useState<'FINANCIAL' | 'ALL_REPORTS' | 'CALENDAR'>('FINANCIAL');
+  const [activeTab, setActiveTab] = useState<'FINANCIAL' | 'ITEM_SALES' | 'ALL_REPORTS' | 'CALENDAR'>('FINANCIAL');
 
   // All Reports Hub State
   const [hubPeriod, setHubPeriod] = useState<'all' | 'daily' | 'monthly' | 'yearly' | 'custom'>('all');
@@ -154,6 +155,51 @@ export const ReportsPage: React.FC = () => {
       accountingRule: 'Operating Profit = Gross Trading Margin − Store OPEX (Rent, Electricity, Logistics, Packaging, Staff food, Repairs).',
       getUrl: () => buildHubPeriodUrl('/reports/export/pnl-excel'),
       filename: `DollyToys_PNL_Statement_${hubPeriod}.xlsx`
+    },
+    {
+      id: 'product_sales_excel',
+      title: 'Item-Wise Product Sales Register',
+      badge: 'Every Product Sold',
+      badgeClass: 'bg-pink-100 text-pink-800 dark:bg-pink-950/70 dark:text-pink-300 border border-pink-300 dark:border-pink-800',
+      icon: ShoppingBag,
+      iconColor: 'text-pink-600 dark:text-pink-400 bg-pink-50 dark:bg-pink-950/50 border border-pink-200 dark:border-pink-800',
+      format: 'Excel Spreadsheet (.xlsx)',
+      summary: 'Complete item-by-item list of every product sold and returned in the selected period with Qty Sold, Returns, Net Qty, Net Sales, COGS, Gross Profit, and Remaining Stock.',
+      keyMetrics: [
+        'Product Name & Variant',
+        'Barcode & Category',
+        'Qty Sold & Returned',
+        'Net Qty Sold',
+        'Avg Selling Rate',
+        'Net Sales (?)',
+        'COGS & Gross Profit (?)',
+        'Current Stock'
+      ],
+      accountingRule: 'Aggregates every billed SKU with return quantity & restocked COGS deducted cleanly.',
+      getUrl: () => buildHubPeriodUrl('/reports/export/product-sales-excel'),
+      filename: `DollyToys_ProductSales_${hubPeriod}.xlsx`
+    },
+    {
+      id: 'category_sales_excel',
+      title: 'Category & Subcategory Sales Breakdown',
+      badge: 'Department & Subcat Excel',
+      badgeClass: 'bg-blue-100 text-blue-800 dark:bg-blue-950/70 dark:text-blue-300 border border-blue-300 dark:border-blue-800',
+      icon: Layers,
+      iconColor: 'text-blue-600 dark:text-blue-400 bg-blue-50 dark:bg-blue-950/50 border border-blue-200 dark:border-blue-800',
+      format: '2-Sheet Excel (.xlsx)',
+      summary: 'Multi-sheet department sales audit with Sheet 1 (Category Summary) and Sheet 2 (Category & Subcategory Breakdown) including SKU counts, Net Qty, Revenue Share %, COGS, and Margin %.',
+      keyMetrics: [
+        'Category Summary Sheet',
+        'Category -> Subcategory Sheet',
+        'Unique SKUs Sold',
+        'Qty Sold & Net Qty',
+        'Net Sales (?)',
+        'COGS & Profit (?)',
+        'Margin % & Sales Share %'
+      ],
+      accountingRule: 'Sales Share % measures each Category and Subcategory contribution to total store Net Sales.',
+      getUrl: () => buildHubPeriodUrl('/reports/export/category-sales-excel'),
+      filename: `DollyToys_CategorySubcategorySales_${hubPeriod}.xlsx`
     },
     {
       id: 'inventory_valuation',
@@ -481,6 +527,7 @@ export const ReportsPage: React.FC = () => {
         <div className="flex items-center space-x-1.5 bg-white dark:bg-slate-900 p-1.5 rounded-2xl border border-slate-200 dark:border-slate-800 text-xs font-bold shadow-xs">
           {[
             { id: 'FINANCIAL', label: '📊 Financial P&L', icon: DollarSign },
+            { id: 'ITEM_SALES', label: '🛍️ Product Sales', icon: Package },
             { id: 'ALL_REPORTS', label: '📋 All Reports Hub', icon: FileSpreadsheet },
             { id: 'CALENDAR', label: '🪔 Festivals & Seasons', icon: CalendarDays },
           ].map((tab) => (
@@ -745,7 +792,12 @@ export const ReportsPage: React.FC = () => {
           </div>
         </div>
       )}
-      {/* TAB 2: ALL REPORTS HUB (CENTRALIZED DOWNLOAD CENTER) */}
+      {/* TAB 2: ITEM-WISE PRODUCT SALES & SEARCH */}
+      {activeTab === 'ITEM_SALES' && (
+        <ProductSalesTab categories={categories} />
+      )}
+
+      {/* TAB 3: ALL REPORTS HUB (CENTRALIZED DOWNLOAD CENTER) */}
       {activeTab === 'ALL_REPORTS' && (
         <div className="flex-1 flex flex-col space-y-3 overflow-hidden">
           {/* Universal Controls Bar: Period Filter + Custom Range + Year + Search */}

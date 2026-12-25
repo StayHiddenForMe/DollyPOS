@@ -28,6 +28,7 @@ import {
   Trash2,
   Zap,
   Clock,
+  Maximize2,
 } from 'lucide-react-native';
 import { Header } from '../components/Header';
 import { BarcodeScannerModal } from '../components/BarcodeScannerModal';
@@ -174,6 +175,8 @@ export const InventoryScreen: React.FC = () => {
   const [queueLoading, setQueueLoading] = useState(false);
 
   const [showFormModal, setShowFormModal] = useState(false);
+  const [isFormMinimized, setIsFormMinimized] = useState(false);
+  const [draftName, setDraftName] = useState('');
   const [editingItem, setEditingItem] = useState<InventoryItem | null>(null);
   const [categories, setCategories] = useState<CategoryItem[]>([]);
 
@@ -314,12 +317,18 @@ export const InventoryScreen: React.FC = () => {
   };
 
   const openAddModal = useCallback(() => {
+    if (showFormModal && !editingItem && isFormMinimized) {
+      setIsFormMinimized(false);
+      return;
+    }
     setEditingItem(null);
+    setIsFormMinimized(false);
     setShowFormModal(true);
-  }, []);
+  }, [showFormModal, editingItem, isFormMinimized]);
 
   const openEditModal = useCallback((item: InventoryItem) => {
     setEditingItem(item);
+    setIsFormMinimized(false);
     setShowFormModal(true);
   }, []);
 
@@ -347,9 +356,13 @@ export const InventoryScreen: React.FC = () => {
   );
 
   const handleProductSaved = useCallback(
-    (info: { message: string; sendToQueue: boolean; createdProduct?: any; isEdit: boolean }) => {
-      setShowFormModal(false);
-      setEditingItem(null);
+    (info: { message: string; sendToQueue: boolean; createdProduct?: any; isEdit: boolean; keepOpen?: boolean }) => {
+      if (!info.keepOpen) {
+        setShowFormModal(false);
+        setIsFormMinimized(false);
+        setEditingItem(null);
+        setDraftName('');
+      }
       showToast(info.message);
       setPage(1);
       if (!info.isEdit && info.createdProduct && !searchRef.current.trim() && !lowStockRef.current) {
@@ -554,6 +567,37 @@ export const InventoryScreen: React.FC = () => {
         />
       )}
 
+      {/* Floating Minimized Draft Resume Pill (keeps Add/Edit draft alive while browsing Inventory) */}
+      {showFormModal && isFormMinimized && (
+        <View style={[styles.draftDock, { bottom: Math.max(insets.bottom + 16, 24) }]}>
+          <TouchableOpacity
+            style={styles.draftResumeBtn}
+            onPress={() => setIsFormMinimized(false)}
+            activeOpacity={0.8}
+          >
+            <Maximize2 size={14} color="#ffffff" />
+            <View style={{ flex: 1 }}>
+              <Text style={styles.draftTitle} numberOfLines={1}>
+                {editingItem ? `Draft Edit: ${draftName || editingItem.name}` : `Draft: ${draftName || 'New Product'}`}
+              </Text>
+              <Text style={styles.draftSub}>Tap to resume form</Text>
+            </View>
+          </TouchableOpacity>
+          <TouchableOpacity
+            style={styles.draftCloseBtn}
+            onPress={() => {
+              setIsFormMinimized(false);
+              setShowFormModal(false);
+              setEditingItem(null);
+              setDraftName('');
+            }}
+            activeOpacity={0.7}
+          >
+            <X size={15} color="#CBD5E1" />
+          </TouchableOpacity>
+        </View>
+      )}
+
       {/* Icon-First FAB */}
       <TouchableOpacity
         style={[styles.fab, { bottom: Math.max(insets.bottom + 16, 24) }]}
@@ -571,9 +615,14 @@ export const InventoryScreen: React.FC = () => {
         products={products}
         printQueue={printQueue}
         sessionBarcodesRef={sessionBarcodesRef}
+        isMinimized={isFormMinimized}
+        onMinimizeChange={setIsFormMinimized}
+        onDraftNameChange={setDraftName}
         onClose={() => {
+          setIsFormMinimized(false);
           setShowFormModal(false);
           setEditingItem(null);
+          setDraftName('');
         }}
         onSaved={handleProductSaved}
       />
@@ -864,4 +913,31 @@ const createStyles = (themeColors: any, isDark: boolean) =>
     },
     stepperBtn: { padding: 4 },
     stepperVal: { fontSize: 13, fontWeight: '900', minWidth: 22, textAlign: 'center', color: themeColors.textPrimary },
+    draftDock: {
+      position: 'absolute',
+      left: 16,
+      right: 82,
+      backgroundColor: '#0F172A',
+      borderRadius: 16,
+      borderWidth: 1,
+      borderColor: '#334155',
+      flexDirection: 'row',
+      alignItems: 'center',
+      paddingLeft: 12,
+      paddingRight: 8,
+      paddingVertical: 8,
+      elevation: 8,
+      shadowColor: '#000',
+      shadowOpacity: 0.28,
+      shadowRadius: 8,
+    },
+    draftResumeBtn: {
+      flex: 1,
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 9,
+    },
+    draftTitle: { color: '#FFFFFF', fontSize: 12.5, fontWeight: '800' },
+    draftSub: { color: '#94A3B8', fontSize: 10, fontWeight: '600' },
+    draftCloseBtn: { padding: 6, marginLeft: 4 },
   });

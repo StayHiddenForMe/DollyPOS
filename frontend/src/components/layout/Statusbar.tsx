@@ -12,6 +12,17 @@ export const StatusBar: React.FC = () => {
   const [isConnected, setIsConnected] = useState(true);
   const [dbStatus, setDbStatus] = useState<string>('PostgreSQL Live');
   const [latency, setLatency] = useState<number>(2);
+  const [mobileLink, setMobileLink] = useState<{
+    bulb_state: 'green' | 'yellow' | 'red';
+    wifi_online: boolean;
+    laptop_ip: string;
+    mobile_lan_active: boolean;
+    mobile_last_seen_sec: number | null;
+    mobile_client_ip: string | null;
+    cloud_sync_enabled: boolean;
+    cloud_sync_status: string;
+    last_cloud_sync_at: string | null;
+  } | null>(null);
   const getFormattedDate = (d: Date) => {
     const day = String(d.getDate()).padStart(2, '0');
     const month = String(d.getMonth() + 1).padStart(2, '0');
@@ -43,6 +54,9 @@ export const StatusBar: React.FC = () => {
         setIsConnected(true);
         if (res.data?.database) {
           setDbStatus(res.data.database);
+        }
+        if (res.data?.mobile_link) {
+          setMobileLink(res.data.mobile_link);
         }
       } catch (e) {
         failCount++;
@@ -87,6 +101,52 @@ export const StatusBar: React.FC = () => {
             <UserIcon className="w-3 h-3 text-purple-400" />
             <span>{user?.full_name?.replace(/\s*\([^)]*\)/g, '').trim() || 'Somesh Bang'} • <strong className="text-purple-300">{user?.role || 'OWNER'}</strong></span>
           </div>
+
+          <span className="text-slate-600">|</span>
+
+          {(() => {
+            const bulbState: 'green' | 'yellow' | 'red' = !isConnected
+              ? 'red'
+              : (mobileLink?.bulb_state || 'red');
+            const bulbVisual =
+              bulbState === 'green'
+                ? {
+                    dot: 'bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.95)] animate-pulse',
+                    text: 'text-emerald-300',
+                    label: 'Mobile Wi-Fi',
+                  }
+                : bulbState === 'yellow'
+                ? {
+                    dot: 'bg-amber-400 shadow-[0_0_8px_rgba(251,191,36,0.9)]',
+                    text: 'text-amber-300',
+                    label: 'Cloud Standby',
+                  }
+                : {
+                    dot: 'bg-rose-500 shadow-[0_0_8px_rgba(244,63,94,0.9)]',
+                    text: 'text-rose-400',
+                    label: 'Offline',
+                  };
+            const lanAge =
+              mobileLink?.mobile_last_seen_sec !== null && mobileLink?.mobile_last_seen_sec !== undefined
+                ? `${mobileLink.mobile_last_seen_sec}s ago`
+                : 'No recent ping';
+            const tooltip = !isConnected
+              ? 'Backend Offline'
+              : bulbState === 'green'
+              ? `Mobile Connected on Shop Wi-Fi (${mobileLink?.mobile_client_ip || 'LAN'} ? ${lanAge}) | Laptop IP: ${mobileLink?.laptop_ip || 'N/A'}`
+              : bulbState === 'yellow'
+              ? `Laptop Wi-Fi Online (${mobileLink?.laptop_ip || 'N/A'}) & Cloud Synced (${mobileLink?.cloud_sync_status || 'OK'}) ? Mobile Standby / Remote`
+              : `Not Synced / Offline (Wi-Fi: ${mobileLink?.wifi_online ? mobileLink?.laptop_ip : 'Disconnected'} ? Cloud: ${mobileLink?.cloud_sync_status || 'OFFLINE'})`;
+            return (
+              <div
+                title={tooltip}
+                className="flex items-center space-x-1.5 px-1.5 py-0.5 rounded bg-slate-800/80 border border-slate-700/70 cursor-help"
+              >
+                <span className={`w-2.5 h-2.5 rounded-full ${bulbVisual.dot}`} />
+                <span className={`text-[10px] font-bold ${bulbVisual.text}`}>{bulbVisual.label}</span>
+              </div>
+            );
+          })()}
 
           <span className="text-slate-600">|</span>
 

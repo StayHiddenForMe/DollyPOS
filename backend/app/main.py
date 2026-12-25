@@ -13,7 +13,7 @@ def log_main(msg):
     except Exception:
         pass
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from contextlib import asynccontextmanager
 import uvicorn
@@ -376,15 +376,36 @@ app.add_middleware(
 # Mount API routes
 app.include_router(api_router, prefix=settings.API_V1_STR)
 
+@app.middleware("http")
+async def track_mobile_lan_activity(request: Request, call_next):
+    path = request.url.path or ""
+    if path.startswith(f"{settings.API_V1_STR}/mobile"):
+        client_ip = request.client.host if request.client else ""
+        has_mobile_hdr = bool(request.headers.get("x-store-token"))
+        if (client_ip and client_ip not in ("127.0.0.1", "::1", "localhost")) or has_mobile_hdr:
+            try:
+                from app.api.mobile_router import record_mobile_lan_ping
+                record_mobile_lan_ping(client_ip or "lan-device", path)
+            except Exception:
+                pass
+    return await call_next(request)
+
 @app.get("/health")
 def health_check():
     db_type = "PostgreSQL Live" if "postgresql" in str(engine.url) else "Local SQLite Engine Live"
+    mobile_link = None
+    try:
+        from app.api.mobile_router import get_mobile_link_health
+        mobile_link = get_mobile_link_health()
+    except Exception:
+        mobile_link = None
     return {
         "status": "online",
         "service": "Dolly POS Core API",
         "shop": "Dolly Toys and Kids Wear",
         "location": "Dhule",
-        "database": db_type
+        "database": db_type,
+        "mobile_link": mobile_link,
     }
 
 @app.get(f"{settings.API_V1_STR}/health")
