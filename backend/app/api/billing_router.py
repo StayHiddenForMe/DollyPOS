@@ -13,6 +13,7 @@ from app.api.auth_router import get_current_user, require_owner
 from app.models.user import User
 from app.models.invoice import Invoice, InvoiceItem, Payment, PaymentMode, PaymentStatus
 from app.models.product import Product
+from app.services.barcode_service import find_product_by_any_barcode
 from app.models.customer import Customer, CustomerLedger, CustomerLedgerType
 from app.models.settings import StoreSettings
 from app.schemas.billing_schema import InvoiceCreate, InvoiceOut, HeldBillSummary
@@ -211,7 +212,7 @@ def create_invoice(
         if item.product_id and not item.is_unlisted:
             prod = db.query(Product).filter(Product.id == item.product_id).first()
         elif item.barcode and not item.is_unlisted:
-            prod = db.query(Product).filter(Product.barcode == item.barcode).first()
+            prod = find_product_by_any_barcode(db, item.barcode, active_only=False)
 
         if prod:
             cost_snapshot, mov = inventory_ledger_service.record_sale_deduction(

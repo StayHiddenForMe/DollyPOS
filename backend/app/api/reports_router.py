@@ -2297,3 +2297,92 @@ def export_category_sales_excel(
         headers={"Content-Disposition": f"attachment; filename={filename}"}
     )
 
+
+
+
+class PrivateNoteCreateRequest(BaseModel):
+    note_date: str
+    title: str
+    period_label: Optional[str] = None
+    net_profit: float = 0.0
+    percentage: float = 0.0
+    amount: float = 0.0
+
+
+@router.get("/private-notes")
+def list_private_notes(
+    current_user: User = Depends(require_owner),
+    db: Session = Depends(get_db)
+):
+    from sqlalchemy import text
+    rows = db.execute(
+        text(
+            "SELECT id, note_date, title, period_label, net_profit, percentage, amount, created_at "
+            "FROM private_profit_notes ORDER BY note_date DESC, id DESC"
+        )
+    ).mappings().all()
+    return [
+        {
+            "id": r["id"],
+            "note_date": r["note_date"],
+            "title": r["title"],
+            "period_label": r["period_label"] or "",
+            "net_profit": round(float(r["net_profit"] or 0.0), 2),
+            "percentage": round(float(r["percentage"] or 0.0), 4),
+            "amount": round(float(r["amount"] or 0.0), 2),
+            "created_at": r["created_at"].isoformat() if r["created_at"] else None,
+        }
+        for r in rows
+    ]
+
+
+@router.post("/private-notes")
+def create_private_note(
+    req: PrivateNoteCreateRequest,
+    current_user: User = Depends(require_owner),
+    db: Session = Depends(get_db)
+):
+    from fastapi import HTTPException
+    from sqlalchemy import text
+    title_clean = (req.title or "").strip()
+    if not title_clean:
+        raise HTTPException(status_code=400, detail="Title is required")
+    date_clean = (req.note_date or "").strip() or datetime.now().strftime("%Y-%m-%d")
+    row = db.execute(
+        text(
+            "INSERT INTO private_profit_notes (note_date, title, period_label, net_profit, percentage, amount) "
+            "VALUES (:d, :t, :pl, :np, :pct, :amt) "
+            "RETURNING id, note_date, title, period_label, net_profit, percentage, amount, created_at"
+        ),
+        {
+            "d": date_clean,
+            "t": title_clean,
+            "pl": (req.period_label or "").strip(),
+            "np": round(float(req.net_profit or 0.0), 2),
+            "pct": round(float(req.percentage or 0.0), 4),
+            "amt": round(float(req.amount or 0.0), 2),
+        }
+    ).mappings().first()
+    db.commit()
+    return {
+        "id": row["id"],
+        "note_date": row["note_date"],
+        "title": row["title"],
+        "period_label": row["period_label"] or "",
+        "net_profit": round(float(row["net_profit"] or 0.0), 2),
+        "percentage": round(float(row["percentage"] or 0.0), 4),
+        "amount": round(float(row["amount"] or 0.0), 2),
+        "created_at": row["created_at"].isoformat() if row["created_at"] else None,
+    }
+
+
+@router.delete("/private-notes/{note_id}")
+def delete_private_note(
+    note_id: int,
+    current_user: User = Depends(require_owner),
+    db: Session = Depends(get_db)
+):
+    from sqlalchemy import text
+    db.execute(text("DELETE FROM private_profit_notes WHERE id = :id"), {"id": note_id})
+    db.commit()
+    return {"success": True}

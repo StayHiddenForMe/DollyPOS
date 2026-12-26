@@ -114,6 +114,7 @@ export interface InventoryItem {
   id: number;
   name: string;
   barcode: string;
+  extra_barcodes?: string[];
   category: string;
   category_id?: number;
   subcategory_id?: number;

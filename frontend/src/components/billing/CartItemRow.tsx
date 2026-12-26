@@ -11,6 +11,8 @@ interface CartItemRowProps {
   onSelect?: () => void;
 }
 
+const focusBillingSearch = () => window.dispatchEvent(new CustomEvent('dollypos:focus-billing-search'));
+
 export const CartItemRow: React.FC<CartItemRowProps> = ({ item, index, isSelected = false, onSelect }) => {
   const { updateQuantity, updateItemPrice, updateItemDiscount, removeItem } = useBillingStore();
   const qtyInputRef = useRef<HTMLInputElement>(null);
@@ -93,7 +95,7 @@ export const CartItemRow: React.FC<CartItemRowProps> = ({ item, index, isSelecte
           <button
             type="button"
             tabIndex={-1}
-            onClick={() => updateQuantity(item.cart_item_id, item.quantity - 1)}
+            onClick={() => { updateQuantity(item.cart_item_id, item.quantity - 1); focusBillingSearch(); }}
             className="w-6 h-6 flex items-center justify-center rounded bg-white dark:bg-slate-700 text-slate-700 dark:text-slate-200 hover:bg-pink-50 hover:text-pink-600 shadow-xs active:scale-95 transition-all font-bold"
             title="Decrease"
           >
@@ -108,6 +110,7 @@ export const CartItemRow: React.FC<CartItemRowProps> = ({ item, index, isSelecte
             onFocus={(e) => e.target.select()}
             onClick={(e) => (e.target as HTMLInputElement).select()}
             onChange={(e) => updateQuantity(item.cart_item_id, parseInt(e.target.value) || 1)}
+            onKeyDown={(e) => { if (e.key === 'Enter' || e.key === 'Escape') { e.preventDefault(); focusBillingSearch(); } }}
             className="w-9 text-center font-bold text-xs bg-transparent focus:outline-none font-mono selection:bg-pink-500 selection:text-white"
             min="1"
           />
@@ -115,7 +118,7 @@ export const CartItemRow: React.FC<CartItemRowProps> = ({ item, index, isSelecte
           <button
             type="button"
             tabIndex={-1}
-            onClick={() => updateQuantity(item.cart_item_id, item.quantity + 1)}
+            onClick={() => { updateQuantity(item.cart_item_id, item.quantity + 1); focusBillingSearch(); }}
             className="w-6 h-6 flex items-center justify-center rounded bg-white dark:bg-slate-700 text-slate-700 dark:text-slate-200 hover:bg-pink-50 hover:text-pink-600 shadow-xs active:scale-95 transition-all font-bold"
             title="Increase"
           >
@@ -131,6 +134,7 @@ export const CartItemRow: React.FC<CartItemRowProps> = ({ item, index, isSelecte
               onClick={(e) => {
                 e.stopPropagation();
                 updateQuantity(item.cart_item_id, q);
+                focusBillingSearch();
               }}
               className={`px-1.5 py-0 rounded text-[10px] leading-4 font-mono font-bold border transition-all cursor-pointer ${
                 item.quantity === q
@@ -173,7 +177,7 @@ export const CartItemRow: React.FC<CartItemRowProps> = ({ item, index, isSelecte
         <button
           type="button"
           tabIndex={-1}
-          onClick={() => removeItem(item.cart_item_id)}
+          onClick={() => { removeItem(item.cart_item_id); focusBillingSearch(); }}
           className="p-1.5 text-slate-300 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40 rounded-lg transition-colors"
           title="Remove Item"
         >

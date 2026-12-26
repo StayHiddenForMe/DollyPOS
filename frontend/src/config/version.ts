@@ -5,10 +5,21 @@ export interface VersionRelease {
   highlights: string[];
 }
 
-export const APP_VERSION = 'v3.0.1';
-export const RELEASE_DATE = '2026-12-15';
+export const APP_VERSION = 'v3.1.1';
+export const RELEASE_DATE = '2026-12-26';
 
 export const VERSION_HISTORY: VersionRelease[] = [
+  {
+    version: 'v3.1.1',
+    date: '2026-12-26',
+    title: 'Multiple Barcodes per Product, Non-Blocking Scan Check & Printed Queue Alert',
+    highlights: [
+      'Multiple / Alias Barcodes per Product (product_barcodes table): Link multiple pre-printed manufacturer barcodes to the same single product SKU & shared stock pool with <1ms B-Tree index lookups across Billing, Inventory Search, Returns, Mobile, Cloud Sync, and Offline Sync',
+      'Smart Multi-Barcode Scanner Modes: Choose between Scan & Count (+1 from 0 for scanning all pieces accurately) or Add Barcodes Only (keep manual Qty intact when sampling a few pieces), with Enter-key trapping, instant 0ms UI chip add, background uniqueness check, and batch Save verification',
+      'Printed Barcode Queue Highlight: Clicking Print Barcodes marks queued items light red with a pulsing PRINTED badge and adds a Clear Printed button while keeping newly added items white and resetting items if copy qty is edited',
+      'Mobile Multi-Barcode Support: Scan or add extra alias barcodes in Mobile Product Studio with live LAN uniqueness checks'
+    ]
+  },
   {
     version: 'v3.0.1',
     date: '2026-12-15',

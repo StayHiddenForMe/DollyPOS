@@ -86,6 +86,13 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
   const [queueCopies, setQueueCopies] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [scanOpen, setScanOpen] = useState(false);
+  const [multiScanOpen, setMultiScanOpen] = useState(false);
+  const [showMultiBc, setShowMultiBc] = useState(false);
+  const [extraBarcodes, setExtraBarcodes] = useState<string[]>([]);
+  const [extraBcInput, setExtraBcInput] = useState('');
+  const [extraBcMode, setExtraBcMode] = useState<'COUNT' | 'COLLECT_ONLY'>('COUNT');
+  const [extraBcScanCount, setExtraBcScanCount] = useState(0);
+  const [extraBcConflicts, setExtraBcConflicts] = useState<Record<string, string>>({});
   const [inlineToast, setInlineToast] = useState<string | null>(null);
 
   // Add-mode Field Locks (keep repeatable attributes across back-to-back adds)
@@ -138,6 +145,12 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
       setVariants([]);
       setSendToQueue(false);
       setQueueCopies('');
+      const exBcs = Array.isArray(editingItem.extra_barcodes) ? editingItem.extra_barcodes : [];
+      setExtraBarcodes(exBcs);
+      setShowMultiBc(exBcs.length > 0);
+      setExtraBcInput('');
+      setExtraBcScanCount(0);
+      setExtraBcConflicts({});
     } else {
       setProdName('');
       setProdBarcode('');
@@ -158,6 +171,11 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
       setProdVendorCode('');
       setProdSpeedDial('');
       setSpeedDialError(null);
+      setExtraBarcodes([]);
+      setShowMultiBc(false);
+      setExtraBcInput('');
+      setExtraBcScanCount(0);
+      setExtraBcConflicts({});
       setUseMultiSize(false);
       setVariants([]);
       setSendToQueue(true);
@@ -186,6 +204,11 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
     setProdColor('');
     setProdSpeedDial('');
     setSpeedDialError(null);
+    setExtraBarcodes([]);
+    setShowMultiBc(false);
+    setExtraBcInput('');
+    setExtraBcScanCount(0);
+    setExtraBcConflicts({});
     setQueueCopies('');
     setProdStock('1');
     if (!lockCategory) {
@@ -295,6 +318,36 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
     setProdBarcode(code);
   }, [products, printQueue, sessionBarcodesRef]);
 
+  const handleAddExtraBarcode = useCallback(async (raw: string) => {
+    const clean = raw.trim();
+    if (!clean) return;
+    setExtraBcInput('');
+    const isDup = clean === prodBarcode.trim() || extraBarcodes.includes(clean);
+    if (!isDup) {
+      setExtraBarcodes((prev) => [...prev, clean]);
+    }
+    if (extraBcMode === 'COUNT') {
+      const liveQty = editingItem ? (parseInt(prodAddStock, 10) || 0) : (extraBarcodes.length === 0 && extraBcScanCount === 0 && (parseInt(prodStock, 10) || 1) === 1 ? 0 : (parseInt(prodStock, 10) || 0));
+      const nextCnt = liveQty + 1;
+      setExtraBcScanCount(nextCnt);
+      if (editingItem) {
+        setEditStockMode('RESTOCK');
+        setProdAddStock(String(nextCnt));
+      } else {
+        setProdStock(String(nextCnt));
+      }
+    }
+    if (!isDup) {
+      const chk = await api.checkBarcode(clean, editingItem?.id);
+      if (!chk.available) {
+        setExtraBcConflicts((prev) => ({
+          ...prev,
+          [clean]: `Used by ${chk.conflict_name || 'another item'}`,
+        }));
+      }
+    }
+  }, [prodBarcode, extraBarcodes, extraBcMode, extraBcScanCount, editingItem, prodStock, prodAddStock]);
+
   const handleSpeedDialBlur = async () => {
     const clean = prodSpeedDial.trim().toUpperCase();
     if (!clean) {
@@ -323,6 +376,11 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
       Alert.alert('Sizes Required', 'Select at least one size in Set Breakdown or switch to Single Size.');
       return;
     }
+    const bcConflictKeys = Object.keys(extraBcConflicts);
+    if ((!useMultiSize || editingItem) && bcConflictKeys.length > 0) {
+      Alert.alert('Barcode Conflict', `Remove conflicting extra barcode(s): ${bcConflictKeys.join(', ')}`);
+      return;
+    }
 
     setIsSubmitting(true);
     try {
@@ -339,6 +397,7 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
         await api.updateProduct(editingItem.id, {
           name: prodName.trim(),
           barcode: prodBarcode.trim() || undefined,
+          extra_barcodes: extraBarcodes,
           category_id: prodCatId,
           subcategory_id: prodSubcatId,
           size: prodSize.trim() || undefined,
@@ -368,6 +427,7 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
         const res = await api.addProduct({
           name: prodName.trim(),
           barcode: prodBarcode.trim() || undefined,
+          extra_barcodes: !useMultiSize && extraBarcodes.length > 0 ? extraBarcodes : undefined,
           category_id: prodCatId,
           subcategory_id: prodSubcatId,
           size: !useMultiSize ? prodSize.trim() || undefined : undefined,
@@ -490,6 +550,78 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
                 value={prodBarcode}
                 onChangeText={setProdBarcode}
               />
+              {(!useMultiSize || editingItem) && (
+                <View style={{ marginTop: 6, gap: 6 }}>
+                  <TouchableOpacity
+                    onPress={() => setShowMultiBc((v) => !v)}
+                    style={[styles.autoBtn, { alignSelf: 'flex-start' }]}
+                    activeOpacity={0.65}
+                  >
+                    <Text style={styles.autoBtnText}>
+                      {extraBarcodes.length > 0 ? `+ Multi BC (${extraBarcodes.length})` : '+ Multi Barcodes'}
+                    </Text>
+                  </TouchableOpacity>
+                  {showMultiBc && (
+                    <View style={{ padding: 8, borderRadius: 10, borderWidth: 1, borderColor: themeColors.brand[300], backgroundColor: themeColors.surfaceSubtle, gap: 6 }}>
+                      <View style={{ flexDirection: 'row', gap: 6 }}>
+                        <TouchableOpacity
+                          onPress={() => { setExtraBcMode('COUNT'); setExtraBcScanCount(0); }}
+                          style={[styles.catChip, extraBcMode === 'COUNT' && styles.catChipActive]}
+                        >
+                          <Text style={[styles.catChipText, extraBcMode === 'COUNT' && styles.catChipTextActive]}>Scan & Count (+1)</Text>
+                        </TouchableOpacity>
+                        <TouchableOpacity
+                          onPress={() => setExtraBcMode('COLLECT_ONLY')}
+                          style={[styles.catChip, extraBcMode === 'COLLECT_ONLY' && styles.catChipActive]}
+                        >
+                          <Text style={[styles.catChipText, extraBcMode === 'COLLECT_ONLY' && styles.catChipTextActive]}>Add Only</Text>
+                        </TouchableOpacity>
+                      </View>
+                      <View style={{ flexDirection: 'row', gap: 6, alignItems: 'center' }}>
+                        <TextInput
+                          style={[styles.inputField, { flex: 1 }]}
+                          placeholder="Type/scan extra barcode"
+                          placeholderTextColor={themeColors.textMuted}
+                          value={extraBcInput}
+                          onChangeText={setExtraBcInput}
+                          onSubmitEditing={() => handleAddExtraBarcode(extraBcInput)}
+                        />
+                        <TouchableOpacity onPress={() => handleAddExtraBarcode(extraBcInput)} style={styles.autoBtn}>
+                          <Text style={styles.autoBtnText}>Add</Text>
+                        </TouchableOpacity>
+                        <TouchableOpacity onPress={() => setMultiScanOpen(true)} style={styles.autoBtn}>
+                          <Camera size={12} color={themeColors.brand[600]} />
+                        </TouchableOpacity>
+                      </View>
+                      {extraBarcodes.length > 0 && (
+                        <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+                          {extraBarcodes.map((bc) => {
+                            const conflict = extraBcConflicts[bc];
+                            return (
+                              <TouchableOpacity
+                                key={bc}
+                                onPress={() => {
+                                  setExtraBarcodes((prev) => prev.filter((x) => x !== bc));
+                                  setExtraBcConflicts((prev) => { const n = { ...prev }; delete n[bc]; return n; });
+                                }}
+                                style={{
+                                  paddingHorizontal: 8, paddingVertical: 3, borderRadius: 6, borderWidth: 1,
+                                  borderColor: conflict ? '#ef4444' : themeColors.cardBorder,
+                                  backgroundColor: conflict ? '#fee2e2' : themeColors.card,
+                                }}
+                              >
+                                <Text style={{ fontSize: 10.5, fontWeight: '700', color: conflict ? '#991b1b' : themeColors.textPrimary }}>
+                                  {bc}{conflict ? ` (${conflict})` : ''} ×
+                                </Text>
+                              </TouchableOpacity>
+                            );
+                          })}
+                        </View>
+                      )}
+                    </View>
+                  )}
+                </View>
+              )}
             </View>
 
             {/* Category + Subcategory */}
@@ -978,6 +1110,15 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
           setScanOpen(false);
         }}
         onClose={() => setScanOpen(false)}
+      />
+      <BarcodeScannerModal
+        visible={multiScanOpen}
+        title="Scan Extra Barcode"
+        onScanned={(code) => {
+          handleAddExtraBarcode(code);
+          setMultiScanOpen(false);
+        }}
+        onClose={() => setMultiScanOpen(false)}
       />
     </>
   );

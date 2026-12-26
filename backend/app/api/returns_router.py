@@ -9,6 +9,7 @@ from app.core.database import get_db
 from app.api.auth_router import get_current_user
 from app.models.user import User
 from app.models.product import Product
+from app.services.barcode_service import find_product_by_any_barcode
 from app.models.customer import Customer, CustomerLedger, CustomerLedgerType
 from app.models.invoice import Invoice, InvoiceItem, Payment, PaymentMode, PaymentStatus
 from app.models.return_order import ReturnOrder, ReturnItem, ReturnType
@@ -87,7 +88,7 @@ def process_exchange_order(
     for item in req.returned_items:
         prod_id = item.get("product_id")
         if not prod_id and item.get("barcode"):
-            p_match = db.query(Product).filter(Product.barcode == item.get("barcode")).first()
+            p_match = find_product_by_any_barcode(db, item.get("barcode"), active_only=False)
             if p_match:
                 prod_id = p_match.id
         qty = item.get("quantity", 1)

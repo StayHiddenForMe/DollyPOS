@@ -1,7 +1,7 @@
 from app.core.database import Base
 from app.models.user import User, UserRole
 from app.models.category import Category, Subcategory
-from app.models.product import Product
+from app.models.product import Product, ProductBarcode
 from app.models.product_price_history import ProductPriceHistory
 from app.models.vendor import Vendor, VendorLedger, VendorLedgerType
 from app.models.purchase import Purchase, PurchaseItem, PurchaseStatus, PurchasePaymentStatus
@@ -22,7 +22,7 @@ __all__ = [
     "Base",
     "User", "UserRole",
     "Category", "Subcategory",
-    "Product",
+    "Product", "ProductBarcode",
     "ProductPriceHistory",
     "Vendor", "VendorLedger", "VendorLedgerType",
     "Purchase", "PurchaseItem", "PurchaseStatus", "PurchasePaymentStatus",

@@ -11,12 +11,18 @@ from pydantic import BaseModel
 from app.core.database import get_db
 from app.api.auth_router import get_current_user, require_owner
 from app.models.user import User, UserRole
-from app.models.product import Product
+from app.models.product import Product, ProductBarcode
+from app.services.barcode_service import (
+    find_product_by_any_barcode,
+    find_barcode_owner,
+    check_barcodes_batch_conflicts,
+    sync_product_extra_barcodes,
+)
 from app.models.category import Category, Subcategory
 from app.models.product_price_history import ProductPriceHistory
 from app.schemas.product_schema import (
     ProductCreate, ProductUpdate, ProductRestockUpdate, ProductOut, ProductSearchResult,
-    ProductMultiSizeCreate, ProductPriceHistoryOut, MarkDamagedRequest, RestockDamagedRequest
+    ProductMultiSizeCreate, ProductPriceHistoryOut, MarkDamagedRequest, RestockDamagedRequest, BarcodeBatchCheckRequest
 )
 from app.core.audit import log_action
 from app.services.analytics_service import analytics_service
@@ -56,6 +62,41 @@ def check_speed_dial_unique(
         }
     return {"available": True, "message": f"Speed dial '{clean_code}' is available."}
 
+@router.get("/check-barcode/{code}")
+def check_barcode_unique(
+    code: str,
+    exclude_product_id: Optional[int] = None,
+    db: Session = Depends(get_db)
+):
+    """Fast B-Tree uniqueness check across primary + alias barcodes (<1ms even on 10L+ rows)."""
+    clean = (code or "").strip()
+    if not clean:
+        return {"available": True, "barcode": "", "message": "Empty barcode"}
+    owner, match_type = find_barcode_owner(db, clean, exclude_product_id=exclude_product_id)
+    if owner:
+        return {
+            "available": False,
+            "barcode": clean,
+            "conflict_product_id": owner.id,
+            "conflict_name": owner.name,
+            "conflict_price": float(owner.selling_price or 0.0),
+            "conflict_size": owner.size,
+            "match_type": match_type,
+            "message": f"Already used by: {owner.name} (Rs.{owner.selling_price:.0f})"
+        }
+    return {"available": True, "barcode": clean, "message": "Barcode is available."}
+
+
+@router.post("/check-barcodes-batch")
+def check_barcodes_batch(
+    req: BarcodeBatchCheckRequest,
+    db: Session = Depends(get_db)
+):
+    """Batch B-Tree uniqueness check for multiple scanned barcodes in 2 indexed IN queries."""
+    conflicts = check_barcodes_batch_conflicts(db, req.barcodes, exclude_product_id=req.exclude_product_id)
+    return {"conflicts": conflicts}
+
+
 @router.get("/search", response_model=List[ProductOut])
 def fast_search_products(
     q: str = Query("", description="Barcode, SKU, Shortcode, Name, Size, or Color"),
@@ -92,14 +133,11 @@ def fast_search_products(
     if exact_sd:
         exact_matches.append(exact_sd)
 
-    # Fast-path 2: Exact barcode match -> <1ms index scan
-    exact_bc = db.query(Product).options(
-        joinedload(Product.category),
-        joinedload(Product.subcategory)
-    ).filter(
-        Product.is_active == True,
-        Product.barcode == clean_q
-    ).first()
+    # Fast-path 2: Exact primary or alias barcode match -> <1ms index scan
+    exact_bc = find_product_by_any_barcode(
+        db, clean_q, active_only=True,
+        options=[joinedload(Product.category), joinedload(Product.subcategory)]
+    )
     if exact_bc and not any(p.id == exact_bc.id for p in exact_matches):
         exact_matches.append(exact_bc)
 
@@ -183,6 +221,8 @@ def generate_next_daily_barcode(db: Session, reserved_codes: Optional[set] = Non
 
     existing_codes = db.query(Product.barcode).filter(
         Product.barcode.like(f"{date_prefix}%")
+    ).all() + db.query(ProductBarcode.barcode).filter(
+        ProductBarcode.barcode.like(f"{date_prefix}%")
     ).all()
 
     used_serials = set()
@@ -208,7 +248,7 @@ def generate_next_daily_barcode(db: Session, reserved_codes: Optional[set] = Non
     candidate = f"{date_prefix}{serial:03d}"
 
     # Global collision guard against any edge-case or legacy entry
-    while db.query(Product).filter(Product.barcode == candidate).first() or (reserved_codes and candidate in reserved_codes):
+    while find_barcode_owner(db, candidate)[0] is not None or (reserved_codes and candidate in reserved_codes):
         used_serials.add(serial)
         serial = next((s for s in preferred_order if s not in used_serials), serial + 1)
         candidate = f"{date_prefix}{serial:03d}"
@@ -244,14 +284,11 @@ def get_next_barcode_endpoint(source: str = Query("desktop"), db: Session = Depe
 def get_product_by_barcode_or_code(barcode_val: str, db: Session = Depends(get_db)):
     clean_val = barcode_val.strip()
 
-    # 1. Fast Path: Exact Barcode match (B-Tree unique index -> <1ms)
-    p = db.query(Product).options(
-        joinedload(Product.category),
-        joinedload(Product.subcategory)
-    ).filter(
-        Product.barcode == clean_val,
-        Product.is_active == True
-    ).first()
+    # 1. Fast Path: Exact Primary or Alias Barcode match (B-Tree unique index -> <1ms)
+    p = find_product_by_any_barcode(
+        db, clean_val, active_only=True,
+        options=[joinedload(Product.category), joinedload(Product.subcategory)]
+    )
 
     # 2. Fast Path: Exact Speed Dial code (B-Tree unique index -> <1ms)
     if not p:
@@ -546,8 +583,10 @@ def list_products(
                 pass
 
         s = f"%{clean_q}%"
+        alias_subq = db.query(ProductBarcode.product_id).filter(ProductBarcode.barcode.ilike(s))
         search_clauses = [
             Product.barcode.ilike(s),
+            Product.id.in_(alias_subq),
             Product.speed_dial_code.ilike(s),
             Product.sku.ilike(s),
             Product.name.ilike(s),
@@ -676,9 +715,9 @@ def create_product(
         barcode_val = generate_next_daily_barcode(db)
         product_in.barcode = barcode_val
 
-    existing = db.query(Product).filter(Product.barcode == barcode_val).first()
+    existing, _match_type = find_barcode_owner(db, barcode_val)
     if existing:
-        raise HTTPException(status_code=400, detail=f"Barcode '{barcode_val}' already exists. Please use a unique barcode.")
+        raise HTTPException(status_code=400, detail=f"Barcode '{barcode_val}' already exists on '{existing.name}'. Please use a unique barcode.")
 
     if product_in.speed_dial_code and product_in.speed_dial_code.strip():
         clean_code = product_in.speed_dial_code.strip().upper()
@@ -691,7 +730,8 @@ def create_product(
     if margin_percent == 0 and effective_cost > 0 and product_in.selling_price > 0:
         margin_percent = round(((product_in.selling_price - effective_cost) / effective_cost) * 100, 2)
 
-    product_dict = product_in.model_dump(exclude={"category_name", "subcategory_name"})
+    extra_barcodes_in = product_in.extra_barcodes
+    product_dict = product_in.model_dump(exclude={"category_name", "subcategory_name", "extra_barcodes"})
     product_dict["margin_percent"] = margin_percent
 
     # Normalize size: Never store 'Standard', normalize 'Free Size' to compact 'F SZ'
@@ -726,6 +766,9 @@ def create_product(
     
     db.add(product)
     db.flush()
+
+    if extra_barcodes_in:
+        sync_product_extra_barcodes(db, product, extra_barcodes_in, strict=True)
 
     if (product.stock_quantity or 0) > 0:
         inventory_ledger_service.record_manual_stock_adjustment(
@@ -834,7 +877,7 @@ def create_multi_size_products(
         barcode_val = None
         # Variant 1 can adopt user_base_barcode if specified and currently free
         if idx == 0 and user_base_barcode:
-            exists = db.query(Product).filter(Product.barcode == user_base_barcode).first()
+            exists, _mt = find_barcode_owner(db, user_base_barcode)
             if not exists and user_base_barcode not in reserved_batch_barcodes:
                 barcode_val = user_base_barcode
                 reserved_batch_barcodes.add(barcode_val)
@@ -925,10 +968,12 @@ def _apply_product_updates(
     action_type: str = "UPDATE_PRODUCT"
 ) -> ProductOut:
     """Shared helper to validate, normalize, audit, and commit product updates."""
+    has_extra_barcodes = "extra_barcodes" in update_data
+    extra_barcodes_upd = update_data.pop("extra_barcodes", None)
     if "barcode" in update_data and update_data["barcode"] != product.barcode:
-        existing = db.query(Product).filter(Product.barcode == update_data["barcode"]).first()
+        existing, _mt = find_barcode_owner(db, update_data["barcode"], exclude_product_id=product.id)
         if existing:
-            raise HTTPException(status_code=400, detail="Barcode already assigned to another product")
+            raise HTTPException(status_code=400, detail=f"Barcode already assigned to '{existing.name}'")
 
     if "speed_dial_code" in update_data:
         new_dial_code = update_data["speed_dial_code"]
@@ -1023,6 +1068,9 @@ def _apply_product_updates(
             changed_by=current_user.full_name or current_user.username
         )
         db.add(history)
+
+    if has_extra_barcodes:
+        sync_product_extra_barcodes(db, product, extra_barcodes_upd, strict=True)
 
     product.updated_at = datetime.utcnow()
     db.commit()

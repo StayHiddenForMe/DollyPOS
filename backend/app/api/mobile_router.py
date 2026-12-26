@@ -30,6 +30,8 @@ from app.services.inventory_ledger_service import inventory_ledger_service
 from app.services.cloud_sync_service import trigger_instant_cloud_sync
 from app.core.audit import log_action
 from app.api.inventory_router import generate_next_daily_barcode, _apply_product_updates
+from app.models.product import ProductBarcode
+from app.services.barcode_service import find_product_by_any_barcode, find_barcode_owner, get_extra_barcodes_map, sync_product_extra_barcodes
 
 router = APIRouter(prefix="/mobile", tags=["Mobile App API"])
 
@@ -498,17 +500,21 @@ def get_mobile_inventory_lookup(
     if search and search.strip():
         term = search.strip()
         if term.isdigit() and len(term) >= 4:
+            alias_sq = db.query(ProductBarcode.product_id).filter(ProductBarcode.barcode.like(f"{term}%"))
             query = query.filter(
                 or_(
                     Product.barcode.like(f"{term}%"),
+                    Product.id.in_(alias_sq),
                     func.upper(Product.speed_dial_code) == term.upper()
                 )
             )
         else:
+            alias_sq = db.query(ProductBarcode.product_id).filter(ProductBarcode.barcode.ilike(f"%{term}%"))
             query = query.filter(
                 or_(
                     Product.name.ilike(f"%{term}%"),
                     Product.barcode.ilike(f"%{term}%"),
+                    Product.id.in_(alias_sq),
                     Product.speed_dial_code.ilike(f"%{term}%"),
                     Product.fabric.ilike(f"%{term}%"),
                     Product.size.ilike(f"%{term}%"),
@@ -541,6 +547,7 @@ def get_mobile_inventory_lookup(
     offset = (page - 1) * limit
     products_raw = query.order_by(*order_clause).offset(offset).limit(limit).all()
 
+    extra_bc_map = get_extra_barcodes_map(db, [p.id for p in products_raw])
     items = []
     for p in products_raw:
         cat_name = cat_map.get(p.category_id, "General")
@@ -551,6 +558,7 @@ def get_mobile_inventory_lookup(
             "id": p.id,
             "name": p.name,
             "barcode": p.barcode or "—",
+            "extra_barcodes": extra_bc_map.get(p.id, []),
             "category": cat_name,
             "category_id": p.category_id,
             "subcategory_id": p.subcategory_id,
@@ -580,6 +588,29 @@ def get_mobile_inventory_lookup(
         "has_more": (offset + len(items)) < total_count,
         "products": items
     }
+
+
+@router.get("/inventory/check-barcode/{code}")
+def check_mobile_barcode_unique(
+    code: str,
+    exclude_product_id: Optional[int] = None,
+    db: Session = Depends(get_db)
+):
+    """Fast B-Tree uniqueness check across primary + alias barcodes for mobile."""
+    clean = (code or "").strip()
+    if not clean:
+        return {"available": True, "barcode": ""}
+    owner, match_type = find_barcode_owner(db, clean, exclude_product_id=exclude_product_id)
+    if owner:
+        return {
+            "available": False,
+            "barcode": clean,
+            "conflict_product_id": owner.id,
+            "conflict_name": owner.name,
+            "conflict_price": float(owner.selling_price or 0.0),
+            "match_type": match_type,
+        }
+    return {"available": True, "barcode": clean}
 
 
 @router.get("/inventory/check-speed-dial/{code}")
@@ -653,6 +684,7 @@ class MobileVariantInput(BaseModel):
 class MobileAddProductRequest(BaseModel):
     name: str
     barcode: Optional[str] = None
+    extra_barcodes: Optional[List[str]] = None
     category_id: Optional[int] = None
     subcategory_id: Optional[int] = None
     size: Optional[str] = None
@@ -676,6 +708,7 @@ class MobileAddProductRequest(BaseModel):
 class MobileUpdateProductRequest(BaseModel):
     name: Optional[str] = None
     barcode: Optional[str] = None
+    extra_barcodes: Optional[List[str]] = None
     category_id: Optional[int] = None
     subcategory_id: Optional[int] = None
     size: Optional[str] = None
@@ -740,9 +773,9 @@ def add_product_from_mobile(
     for idx, v in enumerate(variant_rows):
         bc = (req.barcode or "").strip() if idx == 0 else ""
         if bc:
-            if db.query(Product).filter(Product.barcode == bc).first() or bc in reserved_codes:
+            existing_p, _mt = find_barcode_owner(db, bc)
+            if existing_p or bc in reserved_codes:
                 if len(variant_rows) == 1:
-                    existing_p = db.query(Product).filter(Product.barcode == bc).first()
                     raise HTTPException(status_code=400, detail=f"Barcode '{bc}' already exists: {existing_p.name if existing_p else bc}")
                 bc = ""
         if not bc:
@@ -784,6 +817,9 @@ def add_product_from_mobile(
         )
         db.add(prod)
         db.flush()
+
+        if idx == 0 and len(variant_rows) == 1 and req.extra_barcodes:
+            sync_product_extra_barcodes(db, prod, req.extra_barcodes, strict=True)
 
         if qty_val > 0:
             inventory_ledger_service.record_manual_stock_adjustment(
@@ -957,7 +993,7 @@ def add_to_mobile_print_queue(req: MobilePrintQueueAddRequest, db: Session = Dep
     if req.product_id:
         prod = db.query(Product).filter(Product.id == req.product_id).first()
     elif req.barcode:
-        prod = db.query(Product).filter(Product.barcode == req.barcode.strip()).first()
+        prod = find_product_by_any_barcode(db, req.barcode.strip(), active_only=False)
 
     if prod:
         existing = db.query(MobilePrintQueueItem).filter(MobilePrintQueueItem.barcode == prod.barcode).first()

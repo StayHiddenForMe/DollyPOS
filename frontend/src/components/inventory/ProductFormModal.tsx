@@ -37,6 +37,7 @@ interface FormBarcodeQueueItem {
   styleCode?: string;
   mrp: number;
   copies: number;
+  printed?: boolean;
 }
 
 export interface SetVariantRow {
@@ -148,6 +149,18 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
   const [isBulkLotMode, setIsBulkLotMode] = useState<boolean>(false);
   const [bulkTotalCost, setBulkTotalCost] = useState<number>(0);
   const [bulkTotalTransport, setBulkTotalTransport] = useState<number>(0);
+
+  // Multi-Barcode (Alias Barcodes) state
+  const [showMultiBarcodePanel, setShowMultiBarcodePanel] = useState<boolean>(false);
+  const [extraBarcodes, setExtraBarcodes] = useState<string[]>([]);
+  const [multiBarcodeInput, setMultiBarcodeInput] = useState<string>('');
+  const [multiScanMode, setMultiScanMode] = useState<'COUNT' | 'COLLECT_ONLY'>('COUNT');
+  const [multiScanCount, setMultiScanCount] = useState<number>(0);
+  const [multiScanAddedCounts, setMultiScanAddedCounts] = useState<Record<string, number>>({});
+  const multiScanFreshStartRef = useRef<boolean>(true);
+  const [multiBarcodeConflicts, setMultiBarcodeConflicts] = useState<Record<string, string>>({});
+  const [multiBarcodeStatus, setMultiBarcodeStatus] = useState<string | null>(null);
+  const multiBarcodeInputRef = useRef<HTMLInputElement>(null);
 
   const [formData, setFormData] = useState({
     name: '',
@@ -338,9 +351,139 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
       prev.map(item => {
         if (item.uid !== uid) return item;
         const nextCopies = isAbsolute ? Math.max(1, deltaOrVal) : Math.max(1, item.copies + deltaOrVal);
-        return { ...item, copies: nextCopies };
+        return { ...item, copies: nextCopies, printed: false };
       })
     );
+  };
+
+  const clearPrintedQueueItems = () => {
+    setBarcodeQueue(prev => prev.filter(item => !item.printed));
+  };
+
+  const checkSingleExtraBarcodeBg = async (code: string) => {
+    const clean = code.trim();
+    if (!clean) return;
+    try {
+      const excl = activeEditProduct?.id ? `?exclude_product_id=${activeEditProduct.id}` : '';
+      const res = await api.get(`/inventory/check-barcode/${encodeURIComponent(clean)}${excl}`);
+      if (res.data && res.data.available === false) {
+        setMultiBarcodeConflicts(prev => ({ ...prev, [clean]: `Used by: ${res.data.conflict_name} (₹${Math.round(res.data.conflict_price || 0)})` }));
+      } else {
+        setMultiBarcodeConflicts(prev => {
+          if (!prev[clean]) return prev;
+          const next = { ...prev };
+          delete next[clean];
+          return next;
+        });
+      }
+    } catch {}
+  };
+
+  const checkExtraBarcodesBatch = async (codes: string[]) => {
+    const uniq = Array.from(new Set(codes.map(c => c.trim()).filter(Boolean)));
+    if (uniq.length === 0) return {};
+    try {
+      const res = await api.post('/inventory/check-barcodes-batch', {
+        barcodes: uniq,
+        exclude_product_id: activeEditProduct?.id ?? null
+      });
+      const serverConflicts: Record<string, any> = res.data?.conflicts || {};
+      const mapped: Record<string, string> = {};
+      Object.entries(serverConflicts).forEach(([bc, info]: [string, any]) => {
+        mapped[bc] = `Used by: ${info.name} (₹${Math.round(info.selling_price || 0)})`;
+      });
+      setMultiBarcodeConflicts(prev => {
+        const next: Record<string, string> = {};
+        Object.entries(mapped).forEach(([k, v]) => {
+          if (codes.includes(k)) next[k] = v;
+        });
+        return next;
+      });
+      return mapped;
+    } catch {
+      return {};
+    }
+  };
+
+  const handleMultiBarcodeScan = (rawVal: string) => {
+    const clean = rawVal.trim();
+    if (!clean) return;
+    setMultiBarcodeInput('');
+
+    const primaryClean = formData.barcode.trim();
+    const isSameAsPrimary = clean === primaryClean;
+    const isAlreadyInExtras = extraBarcodes.includes(clean);
+
+    const currentLiveQty = quickEditProduct
+      ? Math.max(0, Math.floor(restockAddQty || 0))
+      : (multiScanFreshStartRef.current && extraBarcodes.length === 0 && (formData.stock_quantity || 1) === 1 ? 0 : Math.max(0, formData.stock_quantity || 0));
+
+    if (isSameAsPrimary || isAlreadyInExtras) {
+      if (multiScanMode === 'COUNT') {
+        multiScanFreshStartRef.current = false;
+        const nextCnt = currentLiveQty + 1;
+        setMultiScanCount(nextCnt);
+        setMultiScanAddedCounts(prev => ({ ...prev, [clean]: (prev[clean] || 0) + 1 }));
+        if (quickEditProduct) {
+          setRestockAddQty(nextCnt);
+        } else {
+          handleUpperStockQtyChange(nextCnt);
+        }
+        setMultiBarcodeStatus(`Duplicate barcode skipped • Qty: ${nextCnt}`);
+      } else {
+        setMultiBarcodeStatus(`Already added: ${clean} (ignored)`);
+      }
+      return;
+    }
+
+    // Instant 0ms local add
+    setExtraBarcodes(prev => [...prev, clean]);
+    if (multiScanMode === 'COUNT') {
+      multiScanFreshStartRef.current = false;
+      const nextCnt = currentLiveQty + 1;
+      setMultiScanCount(nextCnt);
+      setMultiScanAddedCounts(prev => ({ ...prev, [clean]: (prev[clean] || 0) + 1 }));
+      if (quickEditProduct) {
+        setRestockAddQty(nextCnt);
+      } else {
+        handleUpperStockQtyChange(nextCnt);
+      }
+      setMultiBarcodeStatus(`Added barcode (${clean}) • Qty: ${nextCnt}`);
+    } else {
+      setMultiBarcodeStatus(`Added new barcode: ${clean}`);
+    }
+    // Non-blocking background B-Tree uniqueness check (<1ms server lookup)
+    checkSingleExtraBarcodeBg(clean);
+  };
+
+  const handleRemoveExtraBarcode = (code: string) => {
+    setExtraBarcodes(prev => prev.filter(c => c !== code));
+    const addedByThis = multiScanAddedCounts[code] || 0;
+    if (addedByThis > 0) {
+      if (quickEditProduct) {
+        const nextQty = Math.max(0, Math.floor(restockAddQty || 0) - addedByThis);
+        setRestockAddQty(nextQty);
+        setMultiScanCount(nextQty);
+      } else {
+        const rawNext = Math.max(0, (formData.stock_quantity || 0) - addedByThis);
+        const nextQty = Math.max(1, rawNext);
+        handleUpperStockQtyChange(nextQty);
+        setMultiScanCount(rawNext);
+        if (rawNext === 0) multiScanFreshStartRef.current = true;
+      }
+      setMultiScanAddedCounts(prev => {
+        const next = { ...prev };
+        delete next[code];
+        return next;
+      });
+      setMultiBarcodeStatus(`Removed ${code} • Qty reduced by -${addedByThis}`);
+    }
+    setMultiBarcodeConflicts(prev => {
+      if (!prev[code]) return prev;
+      const next = { ...prev };
+      delete next[code];
+      return next;
+    });
   };
 
   const removeQueueItem = (uid: string) => {
@@ -393,6 +536,7 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
       }
     });
     printBarcodeStickers(stickerItems, '2UP_50x25', startSlot);
+    setBarcodeQueue(prev => prev.map(item => ({ ...item, printed: true })));
   };
 
   const toggleLiveInventory = () => {
@@ -548,6 +692,15 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
       color: target.color || '',
       quantity: target.stock_quantity || 1
     }] : []);
+    const existingExtras = Array.isArray(target.extra_barcodes) ? target.extra_barcodes : [];
+    setExtraBarcodes(existingExtras);
+    setShowMultiBarcodePanel(existingExtras.length > 0);
+    setMultiBarcodeInput('');
+    setMultiScanCount(0);
+    setMultiScanAddedCounts({});
+    multiScanFreshStartRef.current = true;
+    setMultiBarcodeConflicts({});
+    setMultiBarcodeStatus(null);
 
     if (!preserveAddLocks) {
       setLockedVendorCode(target.vendor_code || '');
@@ -722,6 +875,14 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
 
     setBulkTotalCost(0);
     setBulkTotalTransport(0);
+    setExtraBarcodes([]);
+    setShowMultiBarcodePanel(false);
+    setMultiBarcodeInput('');
+    setMultiScanCount(0);
+    setMultiScanAddedCounts({});
+    multiScanFreshStartRef.current = true;
+    setMultiBarcodeConflicts({});
+    setMultiBarcodeStatus(null);
     setVariantSpeedDialErrors({});
     if (!isSizeLocked) {
       setSelectedSizes([]);
@@ -1023,6 +1184,18 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
       return;
     }
 
+    // Batch verify all extra/alias barcodes against PostgreSQL before saving
+    const isSingleSkuSave = !(!activeEditProduct && (selectedSizes.length > 1 || setVariants.length > 1));
+    if (isSingleSkuSave && extraBarcodes.length > 0) {
+      const conflictsNow = await checkExtraBarcodesBatch(extraBarcodes);
+      const conflictKeys = Object.keys(conflictsNow);
+      if (conflictKeys.length > 0) {
+        setShowMultiBarcodePanel(true);
+        alert(`Cannot save: ${conflictKeys.length} extra barcode(s) already belong to another product:\n${conflictKeys.map(k => `${k} -> ${conflictsNow[k]}`).join('\n')}\n\nPlease remove the red highlighted barcode(s) first.`);
+        return;
+      }
+    }
+
     setIsSubmitting(true);
     setSuccessBanner(null);
 
@@ -1114,6 +1287,7 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
             speed_dial_code: formData.speed_dial_code.trim() || null,
             is_speed_dial: !!formData.speed_dial_code.trim(),
             vendor_code: formData.vendor_code || undefined,
+            extra_barcodes: extraBarcodes,
             add_stock_qty: addQty,
             restock_reason: addQty > 0 ? `Quick Restock (+${addQty} pcs)` : 'Quick Inventory Update'
           };
@@ -1174,7 +1348,8 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
           season: finalSeason,
           speed_dial_code: formData.speed_dial_code.trim() || null,
           is_speed_dial: !!formData.speed_dial_code.trim(),
-          vendor_code: formData.vendor_code || undefined
+          vendor_code: formData.vendor_code || undefined,
+          extra_barcodes: extraBarcodes
         };
         await api.put(`/inventory/${product.id}`, payload);
         setSuccessBanner(`✓ Product "${formData.name}" updated successfully!`);
@@ -1285,7 +1460,8 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
             size: singleSize || undefined,
             season: finalSeason,
             speed_dial_code: formData.speed_dial_code.trim() || undefined,
-            vendor_code: formData.vendor_code || undefined
+            vendor_code: formData.vendor_code || undefined,
+            extra_barcodes: extraBarcodes.length > 0 ? extraBarcodes : undefined
           };
           const res = await api.post('/inventory', singlePayload);
           const createdSingle: Product = res.data;
@@ -1864,6 +2040,25 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
                       <label className="font-bold text-slate-700 dark:text-slate-200">
                         Barcode *
                       </label>
+                      {(activeEditProduct || (selectedSizes.length <= 1 && setVariants.length <= 1)) && (
+                        <button
+                          type="button"
+                          tabIndex={-1}
+                          onClick={() => {
+                            const next = !showMultiBarcodePanel;
+                            setShowMultiBarcodePanel(next);
+                            if (next) setTimeout(() => multiBarcodeInputRef.current?.focus(), 60);
+                          }}
+                          className={`px-1.5 py-0.5 rounded text-[10px] font-bold border transition-colors ${
+                            showMultiBarcodePanel || extraBarcodes.length > 0
+                              ? 'bg-indigo-600 text-white border-indigo-600'
+                              : 'bg-white dark:bg-slate-900 text-indigo-600 dark:text-indigo-400 border-indigo-200 dark:border-indigo-800 hover:bg-indigo-50'
+                          }`}
+                          title="Add multiple pre-printed barcodes to this same product"
+                        >
+                          {extraBarcodes.length > 0 ? `+ Multi BC (${extraBarcodes.length})` : '+ Multi BC'}
+                        </button>
+                      )}
                     </div>
                     <div className="relative">
                       <input
@@ -1888,6 +2083,127 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
                     </div>
                   </div>
                 </div>
+
+                {/* Multi-Barcode / Alias Barcode Scanner Panel (Single-SKU only) */}
+                {showMultiBarcodePanel && (activeEditProduct || (selectedSizes.length <= 1 && setVariants.length <= 1)) && (
+                  <div className="p-2.5 rounded-xl bg-indigo-50/60 dark:bg-indigo-950/25 border border-indigo-200 dark:border-indigo-800/70 space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-1.5">
+                        <Barcode className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400" />
+                        <span className="text-[11px] font-bold text-indigo-900 dark:text-indigo-200">
+                          Multiple Barcodes (Same Size &amp; Price)
+                        </span>
+                        {extraBarcodes.length > 0 && (
+                          <span className="px-1.5 py-0.2 rounded-full bg-indigo-600 text-white text-[9.5px] font-bold">
+                            +{extraBarcodes.length} extra
+                          </span>
+                        )}
+                      </div>
+                      <div className="flex items-center bg-white dark:bg-slate-900 rounded-md p-0.5 border border-indigo-200 dark:border-indigo-800 text-[10px]">
+                        <button
+                          type="button"
+                          tabIndex={-1}
+                          onClick={() => {
+                            setMultiScanMode('COUNT');
+                            setMultiScanCount(0);
+                            setMultiBarcodeStatus('Scan Count reset to 0 — scan every piece to count Qty');
+                          }}
+                          className={`px-2 py-0.5 rounded font-bold transition-colors ${
+                            multiScanMode === 'COUNT' ? 'bg-indigo-600 text-white' : 'text-slate-500 hover:text-indigo-600'
+                          }`}
+                        >
+                          Scan &amp; Count (+1)
+                        </button>
+                        <button
+                          type="button"
+                          tabIndex={-1}
+                          onClick={() => {
+                            setMultiScanMode('COLLECT_ONLY');
+                            setMultiBarcodeStatus('Collect mode: keeps your typed Qty unchanged');
+                          }}
+                          className={`px-2 py-0.5 rounded font-bold transition-colors ${
+                            multiScanMode === 'COLLECT_ONLY' ? 'bg-indigo-600 text-white' : 'text-slate-500 hover:text-indigo-600'
+                          }`}
+                        >
+                          Add Barcodes Only
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-2">
+                      <input
+                        ref={multiBarcodeInputRef}
+                        type="text"
+                        tabIndex={-1}
+                        value={multiBarcodeInput}
+                        onChange={(e) => setMultiBarcodeInput(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            handleMultiBarcodeScan(multiBarcodeInput);
+                          }
+                        }}
+                        onBlur={() => {
+                          if (extraBarcodes.length > 0) checkExtraBarcodesBatch(extraBarcodes);
+                        }}
+                        placeholder={multiScanMode === 'COUNT' ? 'Scan each piece here (Enter adds +1 Qty & new barcode)...' : 'Scan sample barcodes here (Qty unchanged)...'}
+                        className="flex-1 h-8 px-2.5 text-xs font-mono font-bold bg-white dark:bg-slate-900 border border-indigo-300 dark:border-indigo-700 focus:border-indigo-600 rounded-lg focus:outline-none"
+                      />
+                      <button
+                        type="button"
+                        tabIndex={-1}
+                        onClick={() => handleMultiBarcodeScan(multiBarcodeInput)}
+                        className="h-8 px-3 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white font-bold text-[11px] shrink-0"
+                      >
+                        Add
+                      </button>
+                      {multiScanMode === 'COUNT' && multiScanCount > 0 && (
+                        <span className="px-2 py-1 rounded-lg bg-emerald-100 dark:bg-emerald-950 text-emerald-800 dark:text-emerald-300 font-mono font-black text-[11px] shrink-0">
+                          {multiScanCount} scanned
+                        </span>
+                      )}
+                    </div>
+
+                    {multiBarcodeStatus && (
+                      <div className="text-[10.5px] font-semibold text-indigo-700 dark:text-indigo-300">
+                        {multiBarcodeStatus}
+                      </div>
+                    )}
+
+                    {extraBarcodes.length > 0 && (
+                      <div className="flex flex-wrap gap-1.5">
+                        {extraBarcodes.map((bc) => {
+                          const conflictMsg = multiBarcodeConflicts[bc];
+                          return (
+                            <span
+                              key={bc}
+                              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md font-mono text-[10.5px] font-bold border ${
+                                conflictMsg
+                                  ? 'bg-rose-100 text-rose-800 border-rose-400 dark:bg-rose-950 dark:text-rose-200 dark:border-rose-700'
+                                  : 'bg-white text-slate-700 border-indigo-200 dark:bg-slate-900 dark:text-slate-200 dark:border-indigo-700'
+                              }`}
+                              title={conflictMsg || 'Alias barcode linked to this product'}
+                            >
+                              <span>{bc}</span>
+                              {conflictMsg && <span className="font-sans text-[9.5px] text-rose-700 dark:text-rose-300">({conflictMsg})</span>}
+                              <button
+                                type="button"
+                                tabIndex={-1}
+                                onMouseDown={(e) => e.preventDefault()}
+                                onClick={() => handleRemoveExtraBarcode(bc)}
+                                className="text-slate-400 hover:text-rose-600"
+                                title="Remove barcode"
+                              >
+                                <X className="w-3 h-3" />
+                              </button>
+                            </span>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                )}
 
                 {/* Short Codes Bar */}
                 <div className="pt-2 border-t border-slate-200/70 dark:border-slate-700/60">
@@ -2169,6 +2485,8 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
                         onChange={(e) => {
                           const qtyVal = Math.max(0, parseInt(e.target.value, 10) || 0);
                           setRestockAddQty(qtyVal);
+                          setMultiScanCount(qtyVal);
+                          multiScanFreshStartRef.current = false;
                         }}
                         placeholder="+0"
                         className="w-full h-8 px-2.5 font-mono font-bold bg-indigo-50/70 dark:bg-indigo-950/40 border-2 border-indigo-400 dark:border-indigo-700 focus:border-indigo-600 rounded-lg focus:outline-none text-indigo-900 dark:text-white"
@@ -2210,7 +2528,12 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
                         value={formData.stock_quantity || ''}
                         onFocus={(e) => e.currentTarget.select()}
                         onClick={(e) => e.currentTarget.select()}
-                        onChange={(e) => handleUpperStockQtyChange(parseInt(e.target.value, 10) || 1)}
+                        onChange={(e) => {
+                          const qv = Math.max(1, parseInt(e.target.value, 10) || 1);
+                          handleUpperStockQtyChange(qv);
+                          setMultiScanCount(qv);
+                          multiScanFreshStartRef.current = false;
+                        }}
                         placeholder="1"
                         className="w-full h-8 px-2.5 font-mono font-bold bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 focus:border-pink-500 rounded-lg focus:outline-none"
                         min={product ? 0 : 1}
@@ -2983,14 +3306,14 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
                   </div>
 
                   {/* 2-UP Roll Status & Start Slot Selector */}
-                  <div className="flex items-center justify-between text-[10.5px] pt-1 border-t border-slate-100 dark:border-slate-700/60">
-                    <div className="flex items-center gap-1 text-slate-500">
-                      <span>2-UP Start:</span>
+                  <div className="flex items-center justify-between gap-1.5 text-[10.5px] pt-1 border-t border-slate-100 dark:border-slate-700/60 flex-nowrap">
+                    <div className="flex items-center gap-1 text-slate-500 whitespace-nowrap shrink-0">
+                      <span>2-UP:</span>
                       <button
                         type="button"
                         tabIndex={-1}
                         onClick={() => setStartSlot('left')}
-                        className={`px-1.5 py-0.2 rounded font-bold ${
+                        className={`px-1.5 py-0.5 rounded font-bold whitespace-nowrap ${
                           startSlot === 'left'
                             ? 'bg-slate-800 text-white dark:bg-slate-200 dark:text-slate-900'
                             : 'bg-slate-100 dark:bg-slate-700 text-slate-600 dark:text-slate-300'
@@ -3002,7 +3325,7 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
                         type="button"
                         tabIndex={-1}
                         onClick={() => setStartSlot('right')}
-                        className={`px-1.5 py-0.2 rounded font-bold ${
+                        className={`px-1.5 py-0.5 rounded font-bold whitespace-nowrap ${
                           startSlot === 'right'
                             ? 'bg-slate-800 text-white dark:bg-slate-200 dark:text-slate-900'
                             : 'bg-slate-100 dark:bg-slate-700 text-slate-600 dark:text-slate-300'
@@ -3014,14 +3337,27 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
                     </div>
 
                     {barcodeQueue.length > 0 && (
-                      <button
-                        type="button"
-                        tabIndex={-1}
-                        onClick={() => setBarcodeQueue([])}
-                        className="text-rose-600 hover:text-rose-700 font-bold text-[10.5px]"
-                      >
-                        Clear All
-                      </button>
+                      <div className="flex items-center gap-1.5 shrink-0 whitespace-nowrap">
+                        {barcodeQueue.some(q => q.printed) && (
+                          <button
+                            type="button"
+                            tabIndex={-1}
+                            onClick={clearPrintedQueueItems}
+                            title="Clear printed (red) items only"
+                            className="p-1 rounded-md bg-rose-100 hover:bg-rose-200 dark:bg-rose-950/70 text-rose-600 dark:text-rose-400 border border-rose-300 dark:border-rose-800 transition-colors"
+                          >
+                            <Trash2 className="w-3 h-3" />
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          tabIndex={-1}
+                          onClick={() => setBarcodeQueue([])}
+                          className="text-rose-600 hover:text-rose-700 font-bold text-[10.5px] whitespace-nowrap"
+                        >
+                          Clear All
+                        </button>
+                      </div>
                     )}
                   </div>
                 </div>
@@ -3056,7 +3392,11 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
                       return (
                         <div
                           key={item.uid}
-                          className="p-2 rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 shadow-2xs flex flex-col gap-1.5"
+                          className={`p-2 rounded-xl border shadow-2xs flex flex-col gap-1.5 transition-colors ${
+                            item.printed
+                              ? 'bg-rose-50 dark:bg-rose-950/40 border-rose-300 dark:border-rose-700'
+                              : 'bg-white dark:bg-slate-800 border-slate-200 dark:border-slate-700'
+                          }`}
                         >
                           <div className="flex items-start justify-between gap-1.5">
                             <div className="min-w-0 flex-1">
@@ -3067,6 +3407,12 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
                                 <span className="font-bold text-xs text-slate-800 dark:text-white truncate">
                                   {formatDisplayName(item.name)}
                                 </span>
+                                {item.printed && (
+                                  <span
+                                    className="w-2 h-2 rounded-full bg-rose-500 shrink-0 animate-pulse"
+                                    title="Already printed — remove before adding new batch"
+                                  />
+                                )}
                               </div>
                               <div className="text-[10.5px] text-slate-500 dark:text-slate-400 font-medium truncate mt-0.5">
                                 {secondLinePreview}

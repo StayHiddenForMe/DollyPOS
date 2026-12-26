@@ -183,6 +183,10 @@ def seed_initial_data():
             "CREATE TABLE IF NOT EXISTS mobile_print_queue (id SERIAL PRIMARY KEY, product_id INTEGER, product_name VARCHAR(200) NOT NULL, barcode VARCHAR(100) NOT NULL, size VARCHAR(50), color VARCHAR(50), fabric VARCHAR(100), mrp FLOAT DEFAULT 0.0 NOT NULL, selling_price FLOAT DEFAULT 0.0 NOT NULL, copies INTEGER DEFAULT 1 NOT NULL, source VARCHAR(20) DEFAULT 'MOBILE' NOT NULL, created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP NOT NULL);",
             "ALTER TABLE lost_demand_logs ADD COLUMN IF NOT EXISTS source VARCHAR(20) DEFAULT 'DESKTOP';",
             "UPDATE products SET season = 'All Season' WHERE LOWER(TRIM(season)) = 'all-season';",
+            "CREATE TABLE IF NOT EXISTS product_barcodes (id SERIAL PRIMARY KEY, product_id INTEGER NOT NULL REFERENCES products(id) ON DELETE CASCADE, barcode VARCHAR(50) NOT NULL UNIQUE, created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP NOT NULL);",
+            "CREATE INDEX IF NOT EXISTS idx_product_barcodes_product_id ON product_barcodes (product_id);",
+            "CREATE INDEX IF NOT EXISTS idx_product_barcodes_barcode ON product_barcodes (barcode);",
+            "CREATE TABLE IF NOT EXISTS private_profit_notes (id SERIAL PRIMARY KEY, note_date VARCHAR(20) NOT NULL, title VARCHAR(200) NOT NULL, period_label VARCHAR(120), net_profit FLOAT DEFAULT 0.0 NOT NULL, percentage FLOAT DEFAULT 0.0 NOT NULL, amount FLOAT DEFAULT 0.0 NOT NULL, created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP NOT NULL);",
         ]
         log_main(f"Executing {len(migration_statements)} migration statements...")
         for stmt in migration_statements:

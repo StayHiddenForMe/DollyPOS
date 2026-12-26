@@ -656,6 +656,14 @@ export const InventoryPage: React.FC = () => {
                       <td className="py-2.5 px-3 font-mono font-bold text-slate-700 dark:text-slate-300">
                         <div className="flex items-center space-x-1.5 group">
                           <span data-no-row-click className="select-text cursor-text">{p.barcode}</span>
+                          {p.extra_barcodes && p.extra_barcodes.length > 0 && (
+                            <span
+                              className="px-1.5 py-0.5 rounded bg-indigo-50 dark:bg-indigo-950/70 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800 text-[9.5px] font-bold shrink-0"
+                              title={`Extra barcodes: ${p.extra_barcodes.join(', ')}`}
+                            >
+                              +{p.extra_barcodes.length} BC
+                            </span>
+                          )}
                           <button
                             type="button"
                             onClick={(e) => {

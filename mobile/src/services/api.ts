@@ -477,6 +477,7 @@ export const api = {
   async addProduct(data: {
     name: string;
     barcode?: string;
+    extra_barcodes?: string[];
     category_id?: number;
     subcategory_id?: number;
     size?: string;
@@ -515,6 +516,7 @@ export const api = {
     data: {
       name?: string;
       barcode?: string;
+      extra_barcodes?: string[];
       category_id?: number;
       subcategory_id?: number;
       size?: string;
@@ -546,6 +548,22 @@ export const api = {
           )
         ).data
     );
+  },
+
+  // 7d. Barcode Availability Check (LAN direct across primary + alias barcodes)
+  async checkBarcode(code: string, excludeId?: number): Promise<{ available: boolean; conflict_name?: string; conflict_price?: number }> {
+    const clean = code.trim();
+    if (!clean) return { available: true };
+    const lanUrl = getEffectiveLanUrl();
+    if (lanUrl && (await probeLanAlive())) {
+      try {
+        const res = await getClient(lanUrl).get(`/mobile/inventory/check-barcode/${encodeURIComponent(clean)}`, {
+          params: { exclude_product_id: excludeId || undefined },
+        });
+        return res.data;
+      } catch {}
+    }
+    return { available: true };
   },
 
   // 7c. Speed Dial Availability Check (LAN direct)

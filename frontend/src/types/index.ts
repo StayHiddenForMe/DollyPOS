@@ -43,6 +43,7 @@ export interface ProductPriceHistory {
 export interface Product {
   id: number;
   barcode: string;
+  extra_barcodes?: string[];
   sku?: string;
   manufacture_code?: string;
   vendor_code?: string;

@@ -311,6 +311,7 @@ class HubVariantInput(BaseModel):
 class MobileProductCreatePayload(BaseModel):
     name: str
     barcode: Optional[str] = None
+    extra_barcodes: Optional[List[str]] = None
     category_id: Optional[int] = None
     subcategory_id: Optional[int] = None
     size: Optional[str] = None
@@ -333,6 +334,7 @@ class MobileProductCreatePayload(BaseModel):
 class MobileProductUpdatePayload(BaseModel):
     name: Optional[str] = None
     barcode: Optional[str] = None
+    extra_barcodes: Optional[List[str]] = None
     category_id: Optional[int] = None
     subcategory_id: Optional[int] = None
     size: Optional[str] = None
@@ -2327,6 +2329,10 @@ def add_product_to_store_inventory(
             inv_data = {"total_count": 0, "products": []}
     prods = list(inv_data.get("products", []))
     known_barcodes = {str(p.get("barcode", "")).strip() for p in prods if p.get("barcode")}
+    for p in prods:
+        for eb in (p.get("extra_barcodes") or []):
+            if eb:
+                known_barcodes.add(str(eb).strip())
     for pp in db.query(HubPendingProduct.barcode).filter(HubPendingProduct.store_token == t_clean).all():
         if pp[0]:
             known_barcodes.add(str(pp[0]).strip())
@@ -2357,6 +2363,7 @@ def add_product_to_store_inventory(
             "transportation_cost": float(payload.transportation_cost or 0.0),
             "vendor_code": payload.vendor_code,
             "speed_dial_code": (v.speed_dial_code or "").strip().upper() or None,
+            "extra_barcodes": [str(eb).strip() for eb in (payload.extra_barcodes or []) if str(eb).strip()] if idx == 0 and len(variant_rows) == 1 else [],
             "send_to_queue": False,
         }
         pending_p = HubPendingProduct(
@@ -2379,6 +2386,7 @@ def add_product_to_store_inventory(
             "id": 900000 + pending_p.id,
             "name": name_clean,
             "barcode": bc,
+            "extra_barcodes": extra_meta["extra_barcodes"],
             "category": "General",
             "category_id": payload.category_id,
             "subcategory_id": payload.subcategory_id,
@@ -2468,7 +2476,7 @@ def update_product_in_store_inventory(
                         p["current_stock"] = int(p.get("current_stock", 0) or 0) + add_qty
                     elif "stock_quantity" in updates:
                         p["current_stock"] = int(updates["stock_quantity"])
-                    for fk in ["name", "category_id", "subcategory_id", "size", "color", "fabric", "season", "gst_percent", "transportation_cost", "vendor_code", "selling_price", "mrp", "purchase_price", "speed_dial_code"]:
+                    for fk in ["name", "extra_barcodes", "category_id", "subcategory_id", "size", "color", "fabric", "season", "gst_percent", "transportation_cost", "vendor_code", "selling_price", "mrp", "purchase_price", "speed_dial_code"]:
                         if fk in updates:
                             p[fk] = updates[fk]
                     if "min_stock_alert" in updates:

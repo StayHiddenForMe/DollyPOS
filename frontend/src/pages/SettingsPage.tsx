@@ -1442,23 +1442,25 @@ export const SettingsPage: React.FC = () => {
                     <span className="text-[11px] font-bold text-pink-600 dark:text-pink-400">Bold on Bill</span>
                   </label>
                 </div>
-                <input
-                  type="text"
+                <textarea
+                  rows={2}
                   value={settings.tag_line || ''}
                   onChange={(e) => setSettings({ ...settings, tag_line: e.target.value })}
                   placeholder="e.g. Exclusive Kids Wear & Quality Toys"
                   className={`w-full px-3.5 py-2 bg-slate-50 dark:bg-slate-800 border rounded-xl ${settings.is_tagline_bold ? 'font-black' : ''}`}
                 />
+
               </div>
 
               <div className="col-span-2">
                 <label className="block font-bold text-slate-700 dark:text-slate-300 mb-1">
                   Store Address
                 </label>
-                <input
-                  type="text"
+                <textarea
+                  rows={2}
                   value={settings.address || ''}
                   onChange={(e) => setSettings({ ...settings, address: e.target.value })}
+                  placeholder="Line 1&#10;Line 2 (or use <br> / <b>bold</b>)"
                   className="w-full px-3.5 py-2 bg-slate-50 dark:bg-slate-800 border rounded-xl"
                 />
               </div>
@@ -1618,11 +1620,11 @@ export const SettingsPage: React.FC = () => {
 
                 <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
                   <div className="md:col-span-2">
-                    <input
-                      type="text"
+                    <textarea
+                      rows={2}
                       value={settings.bill_footer || ''}
                       onChange={(e) => setSettings({ ...settings, bill_footer: e.target.value })}
-                      placeholder="e.g. Thank you for shopping with us! Visit again!"
+                      placeholder="e.g. Thank you for shopping with us!<br><b>Visit again!</b>"
                       className={`w-full px-3.5 py-2 bg-slate-50 dark:bg-slate-900 border rounded-xl ${settings.is_footer_bold ? 'font-black' : 'font-semibold'}`}
                     />
                   </div>

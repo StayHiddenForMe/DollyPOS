@@ -19,6 +19,7 @@ from app.models.customer import Customer
 from app.models.lost_demand import LostDemand, LostDemandStatus, LostDemandUrgency
 from app.models.mobile_print_queue import MobilePrintQueueItem
 from app.services.inventory_ledger_service import inventory_ledger_service
+from app.services.barcode_service import find_product_by_any_barcode, find_barcode_owner, get_extra_barcodes_map, sync_product_extra_barcodes
 
 IST_OFFSET = timedelta(hours=5, minutes=30)
 
@@ -273,6 +274,7 @@ class CloudSyncService:
             Product.created_at
         ).filter(Product.is_active == True).order_by(Product.id.desc()).all()
 
+        extra_bc_map = get_extra_barcodes_map(db, [p.id for p in prods])
         items = []
         for p in prods:
             eff_min = p.min_stock_alert if p.min_stock_alert is not None else 3
@@ -280,6 +282,7 @@ class CloudSyncService:
                 "id": p.id,
                 "name": p.name,
                 "barcode": p.barcode or "—",
+                "extra_barcodes": extra_bc_map.get(p.id, []),
                 "category": cat_map.get(p.category_id, "General"),
                 "category_id": p.category_id,
                 "subcategory_id": p.subcategory_id,
@@ -788,7 +791,7 @@ class CloudSyncService:
                     p_barcode = (p.get("barcode") or "").strip()
                     if not p_name:
                         continue
-                    if not p_barcode or db.query(Product).filter(Product.barcode == p_barcode).first() or p_barcode in reserved_pull_bc:
+                    if not p_barcode or find_barcode_owner(db, p_barcode)[0] is not None or p_barcode in reserved_pull_bc:
                         p_barcode = generate_next_daily_barcode(db, reserved_codes=reserved_pull_bc, source="mobile")
                     else:
                         reserved_pull_bc.add(p_barcode)
@@ -832,6 +835,8 @@ class CloudSyncService:
                     )
                     db.add(new_prod)
                     db.flush()
+                    if extra.get("extra_barcodes"):
+                        sync_product_extra_barcodes(db, new_prod, extra.get("extra_barcodes"), strict=False)
                     if qty_val > 0:
                         inventory_ledger_service.record_manual_stock_adjustment(
                             db=db, product=new_prod, new_stock_quantity=qty_val, reason="Synced from Mobile App"
@@ -857,7 +862,7 @@ class CloudSyncService:
                         if pu.get("product_id"):
                             target_p = db.query(Product).filter(Product.id == int(pu["product_id"]), Product.is_active == True).first()
                         if not target_p and pu.get("product_barcode"):
-                            target_p = db.query(Product).filter(Product.barcode == str(pu["product_barcode"]).strip(), Product.is_active == True).first()
+                            target_p = find_product_by_any_barcode(db, str(pu["product_barcode"]).strip(), active_only=True)
                         if not target_p and pu.get("product_name"):
                             target_p = db.query(Product).filter(func.lower(Product.name) == str(pu["product_name"]).strip().lower(), Product.is_active == True).first()
                         if target_p and isinstance(pu.get("updates"), dict):
@@ -865,6 +870,7 @@ class CloudSyncService:
                             add_q = int(upd.pop("add_stock_qty", 0) or 0)
                             send_q = bool(upd.pop("send_to_queue", False))
                             q_copies = upd.pop("queue_copies", None)
+                            extra_bc_pu = upd.pop("extra_barcodes", None)
                             upd_clean = {k: v for k, v in upd.items() if hasattr(Product, k) and k not in ["id", "barcode", "created_at"]}
                             orig_prices = (target_p.purchase_price, getattr(target_p, "transportation_cost", 0.0) or 0.0, target_p.selling_price, target_p.mrp)
                             if add_q > 0:
@@ -883,6 +889,8 @@ class CloudSyncService:
                                 inventory_ledger_service.record_manual_stock_adjustment(
                                     db=db, product=target_p, new_stock_quantity=int(upd_clean["stock_quantity"]), reason="Mobile Update (Cloud Sync)"
                                 )
+                            if extra_bc_pu is not None:
+                                sync_product_extra_barcodes(db, target_p, extra_bc_pu, strict=False)
                             target_p.updated_at = datetime.utcnow()
                             if send_q:
                                 c_val = max(1, int(q_copies or add_q or target_p.stock_quantity or 1))

@@ -132,11 +132,15 @@ export const BillingPage: React.FC = () => {
           setPaymentModalInitialMode('SPLIT');
           setIsPaymentModalOpen(true);
         }
+      } else if (e.key === 'Escape') {
+        if (!isSpeedDialsOpen && !isUnlistedModalOpen && !isPaymentModalOpen && !isHeldDrawerOpen && !thermalReceiptData) {
+          window.dispatchEvent(new CustomEvent('dollypos:focus-billing-search'));
+        }
       }
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [items, currentTab]);
+  }, [items, currentTab, isSpeedDialsOpen, isUnlistedModalOpen, isPaymentModalOpen, isHeldDrawerOpen, thermalReceiptData]);
 
   const handleHoldBill = async () => {
     if (items.length === 0) return;
@@ -623,7 +627,7 @@ export const BillingPage: React.FC = () => {
       {/* Modals & Drawers */}
       <SpeedDialsGrid
         isOpen={isSpeedDialsOpen}
-        onClose={() => setIsSpeedDialsOpen(false)}
+        onClose={() => { setIsSpeedDialsOpen(false); window.dispatchEvent(new CustomEvent('dollypos:focus-billing-search')); }}
       />
 
       <UnlistedItemModal
@@ -634,19 +638,20 @@ export const BillingPage: React.FC = () => {
           setIsUnlistedModalOpen(false);
           setUnlistedInitialName('');
           setUnlistedInitialQty(1);
+          window.dispatchEvent(new CustomEvent('dollypos:focus-billing-search'));
         }}
       />
 
       <PaymentModal
         isOpen={isPaymentModalOpen}
-        onClose={() => setIsPaymentModalOpen(false)}
+        onClose={() => { setIsPaymentModalOpen(false); window.dispatchEvent(new CustomEvent('dollypos:focus-billing-search')); }}
         onPaymentSuccess={handlePaymentSuccess}
         initialMode={paymentModalInitialMode}
       />
 
       <HeldBillsDrawer
         isOpen={isHeldDrawerOpen}
-        onClose={() => setIsHeldDrawerOpen(false)}
+        onClose={() => { setIsHeldDrawerOpen(false); window.dispatchEvent(new CustomEvent('dollypos:focus-billing-search')); }}
         onResumeBill={(billData) => {
           // Resume bill items into active cart
           billData.items.forEach((item: any) => {
@@ -667,7 +672,7 @@ export const BillingPage: React.FC = () => {
       {thermalReceiptData && (
         <ThermalReceiptView
           receiptData={thermalReceiptData}
-          onClose={() => setThermalReceiptData(null)}
+          onClose={() => { setThermalReceiptData(null); window.dispatchEvent(new CustomEvent('dollypos:focus-billing-search')); }}
         />
       )}
     </div>

@@ -4,6 +4,7 @@ import { formatINR, formatBillItemName } from '../../utils/formatters';
 import { useSettingStore } from '../../store/settingStore';
 import { renderWhatsAppBillMessage, buildWhatsAppUrl, DEFAULT_WHATSAPP_BILL_TEMPLATE } from '../../utils/whatsappFormatter';
 import { OWNER_SIGNATURE_FOOTER } from '../../config/branding';
+import { formatReceiptText, hasReceiptFormatCodes } from '../../utils/formatReceiptText';
 
 interface ThermalReceiptViewProps {
   receiptData: any;
@@ -170,13 +171,18 @@ export const ThermalReceiptView: React.FC<ThermalReceiptViewProps> = ({ receiptD
               {/* Tagline on top of bill with bold setting */}
               {receiptData.tag_line && (
                 <p 
-                  className={`text-[10px] text-black italic ${receiptData.is_tagline_bold ? 'font-black tracking-tight' : 'font-bold'}`}
-                  style={receiptData.is_tagline_bold ? { fontWeight: 900, WebkitTextStroke: '0.4px #000' } : {}}
+                  className={`text-[10px] text-black ${hasReceiptFormatCodes(receiptData.tag_line) ? 'not-italic font-normal' : 'italic'} ${!hasReceiptFormatCodes(receiptData.tag_line) && (receiptData.is_tagline_bold ? 'font-black tracking-tight' : 'font-bold')}`}
+                  style={receiptData.is_tagline_bold && !hasReceiptFormatCodes(receiptData.tag_line) ? { fontWeight: 900, WebkitTextStroke: '0.4px #000' } : (hasReceiptFormatCodes(receiptData.tag_line) ? { fontWeight: 500, WebkitTextStroke: '0px' } : {})}
                 >
-                  {receiptData.is_tagline_bold ? <strong>{receiptData.tag_line}</strong> : receiptData.tag_line}
+                  {receiptData.is_tagline_bold && !hasReceiptFormatCodes(receiptData.tag_line) ? <strong>{formatReceiptText(receiptData.tag_line, 'tg')}</strong> : formatReceiptText(receiptData.tag_line, 'tg')}
                 </p>
               )}
-              <p className="text-[10.5px] font-bold text-black mt-[5px] mb-[5px] leading-tight">{receiptData.address}</p>
+              <p
+                className={`text-[10.5px] text-black mt-[5px] mb-[5px] leading-tight ${hasReceiptFormatCodes(receiptData.address) ? 'font-normal' : 'font-bold'}`}
+                style={hasReceiptFormatCodes(receiptData.address) ? { fontWeight: 500, WebkitTextStroke: '0px' } : {}}
+              >
+                {formatReceiptText(receiptData.address, 'addr')}
+              </p>
               {receiptData.mobile && (
                 <p className="text-[11px] font-bold text-black mt-[2px]">Mob: {receiptData.mobile}</p>
               )}
@@ -421,31 +427,31 @@ export const ThermalReceiptView: React.FC<ThermalReceiptViewProps> = ({ receiptD
                   {receiptData.show_instagram_on_bill && receiptData.instagram_handle && (
                     <div className="flex items-start py-0.5">
                       <span className="font-bold text-black shrink-0">Instagram:</span>
-                      <span className="font-semibold text-black ml-1 break-all flex-1">{receiptData.instagram_handle}</span>
+                      <span className="font-normal text-black ml-1 break-all flex-1" style={hasReceiptFormatCodes(receiptData.instagram_handle) ? { fontWeight: 500, WebkitTextStroke: '0px' } : { fontWeight: 600 }}>{formatReceiptText(receiptData.instagram_handle, 'ig')}</span>
                     </div>
                   )}
                   {receiptData.show_facebook_on_bill && receiptData.facebook_handle && (
                     <div className="flex items-start py-0.5">
                       <span className="font-bold text-black shrink-0">Facebook:</span>
-                      <span className="font-semibold text-black ml-1 break-all flex-1">{receiptData.facebook_handle}</span>
+                      <span className="font-normal text-black ml-1 break-all flex-1" style={hasReceiptFormatCodes(receiptData.facebook_handle) ? { fontWeight: 500, WebkitTextStroke: '0px' } : { fontWeight: 600 }}>{formatReceiptText(receiptData.facebook_handle, 'fb')}</span>
                     </div>
                   )}
                   {receiptData.show_threads_on_bill && receiptData.threads_handle && (
                     <div className="flex items-start py-0.5">
                       <span className="font-bold text-black shrink-0">Threads:</span>
-                      <span className="font-semibold text-black ml-1 break-all flex-1">{receiptData.threads_handle}</span>
+                      <span className="font-normal text-black ml-1 break-all flex-1" style={hasReceiptFormatCodes(receiptData.threads_handle) ? { fontWeight: 500, WebkitTextStroke: '0px' } : { fontWeight: 600 }}>{formatReceiptText(receiptData.threads_handle, 'th')}</span>
                     </div>
                   )}
                   {receiptData.show_website_on_bill && receiptData.website_url && (
                     <div className="flex items-start py-0.5">
                       <span className="font-bold text-black shrink-0">Website:</span>
-                      <span className="font-semibold text-black ml-1 break-all flex-1">{receiptData.website_url}</span>
+                      <span className="font-normal text-black ml-1 break-all flex-1" style={hasReceiptFormatCodes(receiptData.website_url) ? { fontWeight: 500, WebkitTextStroke: '0px' } : { fontWeight: 600 }}>{formatReceiptText(receiptData.website_url, 'web')}</span>
                     </div>
                   )}
                   {receiptData.show_custom_social_on_bill && receiptData.custom_socials && receiptData.custom_socials.map((cs: any, i: number) => (
                     <div key={i} className="flex items-start py-0.5">
                       <span className="font-bold text-black shrink-0">{cs.label || 'Social'}:</span>
-                      <span className="font-semibold text-black ml-1 break-all flex-1">{cs.handle}</span>
+                      <span className="font-normal text-black ml-1 break-all flex-1" style={hasReceiptFormatCodes(cs.handle) ? { fontWeight: 500, WebkitTextStroke: '0px' } : { fontWeight: 600 }}>{formatReceiptText(cs.handle, `cs_${i}`)}</span>
                     </div>
                   ))}
                 </div>
@@ -456,22 +462,22 @@ export const ThermalReceiptView: React.FC<ThermalReceiptViewProps> = ({ receiptD
             {receiptData.show_terms_on_bill && receiptData.terms_and_conditions && (
               <div className="py-2 text-left text-[9.5px] text-black border-b border-dashed border-black space-y-0.5 font-bold">
                 <span className="font-black uppercase tracking-wider block text-center text-[10px] text-black">Terms & Conditions</span>
-                <p className="whitespace-pre-line leading-tight text-black font-semibold">{receiptData.terms_and_conditions}</p>
+                <p className="leading-tight text-black font-normal" style={hasReceiptFormatCodes(receiptData.terms_and_conditions) ? { fontWeight: 500, WebkitTextStroke: '0px' } : { fontWeight: 600 }}>{formatReceiptText(receiptData.terms_and_conditions, 'tc')}</p>
               </div>
             )}
 
             {/* Bill Footer: Software powered by Dolly POS and Since 2002 on the EXACT SAME LINE */}
             <div className="text-center pt-2.5 text-black space-y-1 font-semibold">
               <p 
-                className={`italic text-black ${receiptData.is_footer_bold ? 'font-black' : 'font-bold'}`}
+                className={`text-black ${hasReceiptFormatCodes(receiptData.bill_footer) ? 'not-italic font-normal' : (receiptData.is_footer_bold ? 'italic font-black' : 'italic font-bold')}`}
                 style={{ 
                   fontSize: receiptData.footer_font_size || '9.5px', 
-                  lineHeight: 1.15,
-                  fontWeight: receiptData.is_footer_bold ? 900 : 700,
-                  WebkitTextStroke: receiptData.is_footer_bold ? '0.35px #000' : 'none'
+                  lineHeight: 1.2,
+                  fontWeight: hasReceiptFormatCodes(receiptData.bill_footer) ? 500 : (receiptData.is_footer_bold ? 900 : 700),
+                  WebkitTextStroke: hasReceiptFormatCodes(receiptData.bill_footer) ? '0px' : (receiptData.is_footer_bold ? '0.35px #000' : 'none')
                 }}
               >
-                {receiptData.is_footer_bold ? <strong>{receiptData.bill_footer || 'Thank you for shopping at Dolly Toys & Kids Wear!'}</strong> : (receiptData.bill_footer || 'Thank you for shopping at Dolly Toys & Kids Wear!')}
+                {receiptData.is_footer_bold && !hasReceiptFormatCodes(receiptData.bill_footer) ? <strong>{formatReceiptText(receiptData.bill_footer || 'Thank you for shopping at Dolly Toys & Kids Wear!', 'ft')}</strong> : formatReceiptText(receiptData.bill_footer || 'Thank you for shopping at Dolly Toys & Kids Wear!', 'ft')}
               </p>
               <p 
                 className={`pt-1 text-black flex items-center justify-center space-x-1.5 ${receiptData.is_power_footer_bold ? 'font-black' : 'font-bold'}`}

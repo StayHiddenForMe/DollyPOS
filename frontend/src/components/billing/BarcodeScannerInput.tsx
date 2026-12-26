@@ -34,6 +34,12 @@ export const BarcodeScannerInput: React.FC<BarcodeScannerInputProps> = ({
 
   useEffect(() => {
     inputRef.current?.focus();
+    const focusSearchBar = () => {
+      setTimeout(() => {
+        inputRef.current?.focus();
+        inputRef.current?.select();
+      }, 40);
+    };
     const handleGlobalKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'F1') {
         e.preventDefault();
@@ -42,7 +48,11 @@ export const BarcodeScannerInput: React.FC<BarcodeScannerInputProps> = ({
       }
     };
     window.addEventListener('keydown', handleGlobalKeyDown);
-    return () => window.removeEventListener('keydown', handleGlobalKeyDown);
+    window.addEventListener('dollypos:focus-billing-search', focusSearchBar);
+    return () => {
+      window.removeEventListener('keydown', handleGlobalKeyDown);
+      window.removeEventListener('dollypos:focus-billing-search', focusSearchBar);
+    };
   }, []);
 
   // Auto-scroll the dropdown list to keep the highlighted item visible when using arrow keys
@@ -79,8 +89,8 @@ export const BarcodeScannerInput: React.FC<BarcodeScannerInputProps> = ({
           const bExactSpeed = (b.speed_dial_code || '').toUpperCase() === term.toUpperCase();
           const aExactBracket = (a.name || '').toUpperCase().includes(`{${term.toUpperCase()}}`);
           const bExactBracket = (b.name || '').toUpperCase().includes(`{${term.toUpperCase()}}`);
-          const aExactBarcode = a.barcode === term;
-          const bExactBarcode = b.barcode === term;
+          const aExactBarcode = a.barcode === term || (a.extra_barcodes || []).includes(term);
+          const bExactBarcode = b.barcode === term || (b.extra_barcodes || []).includes(term);
 
           if (aExactSpeed || aExactBracket || aExactBarcode) return -1;
           if (bExactSpeed || bExactBracket || bExactBarcode) return 1;

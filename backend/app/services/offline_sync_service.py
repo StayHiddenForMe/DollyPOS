@@ -8,6 +8,7 @@ from sqlalchemy.orm import sessionmaker, Session
 from app.models.invoice import Invoice, InvoiceItem, Payment, PaymentMode, PaymentStatus
 from app.models.customer import Customer, CustomerLedger, CustomerLedgerType
 from app.models.product import Product
+from app.services.barcode_service import find_product_by_any_barcode
 from app.models.expense import Expense
 from app.models.vendor import Vendor
 from app.models.purchase import Purchase, PurchaseItem
@@ -175,7 +176,7 @@ class OfflineSyncService:
                             if item.product_id:
                                 pg_prod = pg_db.query(Product).filter(Product.id == item.product_id).first()
                             if not pg_prod and item.barcode:
-                                pg_prod = pg_db.query(Product).filter(Product.barcode == item.barcode).first()
+                                pg_prod = find_product_by_any_barcode(pg_db, item.barcode, active_only=False)
                             if not pg_prod and item.item_name:
                                 pg_prod = pg_db.query(Product).filter(Product.name == item.item_name).first()
 
@@ -266,7 +267,7 @@ class OfflineSyncService:
                         for ri in sq_ret_items:
                             pg_prod = None
                             if ri.barcode:
-                                pg_prod = pg_db.query(Product).filter(Product.barcode == ri.barcode).first()
+                                pg_prod = find_product_by_any_barcode(pg_db, ri.barcode, active_only=False)
                             new_ri = ReturnItem(
                                 return_id=new_pg_ret.id,
                                 product_id=pg_prod.id if pg_prod else None,

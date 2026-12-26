@@ -253,6 +253,47 @@ export const GlobalShortcutsHandler: React.FC = () => {
             </div>
           </div>
 
+          {/* Bill Text Formatting Cheat Codes */}
+          <div className="md:col-span-2 bg-indigo-50/70 dark:bg-indigo-950/25 rounded-2xl border border-indigo-200 dark:border-indigo-800/70 p-4 space-y-2.5">
+            <h3 className="text-xs font-black uppercase tracking-wider text-indigo-700 dark:text-indigo-300 flex items-center gap-1.5 pb-1.5 border-b border-indigo-200/70 dark:border-indigo-800/60">
+              <Sparkles className="w-3.5 h-3.5" />
+              <span>Bill Text Formatting Cheat Codes (Settings → Bill)</span>
+            </h3>
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-x-6 gap-y-1.5 text-xs">
+              <div className="flex items-center justify-between gap-2 py-0.5">
+                <span className="text-slate-700 dark:text-slate-300 font-medium">New Line / Line Break</span>
+                <div className="flex items-center gap-1 shrink-0">
+                  <kbd className="px-2 py-0.5 rounded bg-white dark:bg-slate-800 border border-indigo-200 dark:border-indigo-700 font-mono text-[10.5px] font-bold">Enter</kbd>
+                  <span className="text-[10px] text-slate-400">or</span>
+                  <kbd className="px-2 py-0.5 rounded bg-white dark:bg-slate-800 border border-indigo-200 dark:border-indigo-700 font-mono text-[10.5px] font-bold">&lt;br&gt;</kbd>
+                </div>
+              </div>
+              <div className="flex items-center justify-between gap-2 py-0.5">
+                <span className="text-slate-700 dark:text-slate-300 font-medium"><strong className="font-black">Bold Text</strong></span>
+                <div className="flex items-center gap-1 shrink-0">
+                  <kbd className="px-2 py-0.5 rounded bg-white dark:bg-slate-800 border border-indigo-200 dark:border-indigo-700 font-mono text-[10.5px] font-bold">&lt;b&gt;text&lt;/b&gt;</kbd>
+                  <span className="text-[10px] text-slate-400">or</span>
+                  <kbd className="px-2 py-0.5 rounded bg-white dark:bg-slate-800 border border-indigo-200 dark:border-indigo-700 font-mono text-[10.5px] font-bold">**text**</kbd>
+                </div>
+              </div>
+              <div className="flex items-center justify-between gap-2 py-0.5">
+                <span className="text-slate-700 dark:text-slate-300 font-medium"><em className="italic">Italic Text</em></span>
+                <div className="flex items-center gap-1 shrink-0">
+                  <kbd className="px-2 py-0.5 rounded bg-white dark:bg-slate-800 border border-indigo-200 dark:border-indigo-700 font-mono text-[10.5px] font-bold">&lt;i&gt;text&lt;/i&gt;</kbd>
+                  <span className="text-[10px] text-slate-400">or</span>
+                  <kbd className="px-2 py-0.5 rounded bg-white dark:bg-slate-800 border border-indigo-200 dark:border-indigo-700 font-mono text-[10.5px] font-bold">*text*</kbd>
+                </div>
+              </div>
+              <div className="flex items-center justify-between gap-2 py-0.5">
+                <span className="text-slate-700 dark:text-slate-300 font-medium"><span className="underline">Underline Text</span></span>
+                <kbd className="px-2 py-0.5 rounded bg-white dark:bg-slate-800 border border-indigo-200 dark:border-indigo-700 font-mono text-[10.5px] font-bold">&lt;u&gt;text&lt;/u&gt;</kbd>
+              </div>
+            </div>
+            <p className="text-[10.5px] text-indigo-700/80 dark:text-indigo-300/80 pt-1">
+              Works inside: <strong>Tagline</strong>, <strong>Address</strong>, <strong>Social Links</strong>, <strong>Terms &amp; Conditions</strong>, and <strong>Bill Footer</strong>. (Combine them freely, e.g. <code className="font-mono bg-white/70 dark:bg-slate-900 px-1 rounded">&lt;b&gt;&lt;i&gt;Offer!&lt;/i&gt;&lt;/b&gt;&lt;br&gt;Visit again</code>)
+            </p>
+          </div>
+
           {/* Billing Counter Shortcuts */}
           <div className="md:col-span-2 bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-4 space-y-2.5">
             <h3 className="text-xs font-black uppercase tracking-wider text-emerald-600 dark:text-emerald-400 flex items-center gap-1.5 pb-1.5 border-b border-slate-100 dark:border-slate-800">

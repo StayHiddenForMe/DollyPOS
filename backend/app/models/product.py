@@ -66,8 +66,24 @@ class Product(Base):
     price_history = relationship("ProductPriceHistory", back_populates="product", cascade="all, delete-orphan", order_by="desc(ProductPriceHistory.created_at)")
     inventory_movements = relationship("InventoryMovement", back_populates="product", cascade="all, delete-orphan", order_by="desc(InventoryMovement.created_at)")
     snapshots = relationship("InventorySnapshot", back_populates="product", cascade="all, delete-orphan")
+    barcode_aliases = relationship("ProductBarcode", back_populates="product", cascade="all, delete-orphan", lazy="selectin", order_by="ProductBarcode.id")
+
+    @property
+    def extra_barcodes(self) -> list:
+        return [b.barcode for b in (self.barcode_aliases or [])]
 
     # Composite Index
     __table_args__ = (
         Index("idx_product_search", "name", "barcode", "sku", "size", "color", "speed_dial_code"),
     )
+
+
+class ProductBarcode(Base):
+    __tablename__ = "product_barcodes"
+
+    id = Column(Integer, primary_key=True, index=True)
+    product_id = Column(Integer, ForeignKey("products.id", ondelete="CASCADE"), nullable=False, index=True)
+    barcode = Column(String(50), unique=True, index=True, nullable=False)
+    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+
+    product = relationship("Product", back_populates="barcode_aliases")

@@ -37,7 +37,7 @@ class ProductBase(BaseModel):
     is_active: bool = True
 
 class ProductCreate(ProductBase):
-    pass
+    extra_barcodes: Optional[List[str]] = None
 
 class ProductVariantItem(BaseModel):
     size: str
@@ -106,6 +106,7 @@ class ProductUpdate(BaseModel):
     speed_dial_color: Optional[str] = None
     is_active: Optional[bool] = None
     price_change_reason: Optional[str] = "Price Update"
+    extra_barcodes: Optional[List[str]] = None
 
 class ProductRestockUpdate(ProductUpdate):
     add_stock_qty: int = Field(default=0, ge=0)
@@ -146,9 +147,15 @@ class ProductOut(ProductBase):
     last_sold_at: Optional[datetime] = None
     category_name: Optional[str] = None
     subcategory_name: Optional[str] = None
+    extra_barcodes: List[str] = []
 
     class Config:
         from_attributes = True
+
+class BarcodeBatchCheckRequest(BaseModel):
+    barcodes: List[str]
+    exclude_product_id: Optional[int] = None
+
 
 class ProductSearchResult(BaseModel):
     items: List[ProductOut]
