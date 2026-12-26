@@ -1720,7 +1720,7 @@ def export_seasonal_performance_excel(
     for p in data.get("products", []):
         sizes_str = ", ".join(str(v.get("size")) for v in p.get("variants", []))
         ws.append([
-            p.get("season", "All-Season"),
+            p.get("season", "All Season"),
             p.get("product_name", ""),
             p.get("category_name", ""),
             p.get("subcategory_name", ""),

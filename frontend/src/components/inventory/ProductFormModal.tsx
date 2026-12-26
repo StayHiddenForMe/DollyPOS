@@ -57,7 +57,7 @@ const PRESET_SIZES = [
 ];
 
 const FESTIVAL_PRESETS = [
-  'All-Season',
+  'All Season',
   'Summer',
   'Winter',
   'Monsoon / Rainy',
@@ -142,9 +142,12 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
   const [isSizeLocked, setIsSizeLocked] = useState<boolean>(false);
 
   // Season Lock (kept until modal is closed)
-  const [lockedSeason, setLockedSeason] = useState<string>('All-Season');
+  const [lockedSeason, setLockedSeason] = useState<string>('All Season');
   const [lockedCustomSeason, setLockedCustomSeason] = useState<string>('');
   const [isSeasonLocked, setIsSeasonLocked] = useState<boolean>(true);
+  const [isBulkLotMode, setIsBulkLotMode] = useState<boolean>(false);
+  const [bulkTotalCost, setBulkTotalCost] = useState<number>(0);
+  const [bulkTotalTransport, setBulkTotalTransport] = useState<number>(0);
 
   const [formData, setFormData] = useState({
     name: '',
@@ -163,7 +166,7 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
     speed_dial_color: '#EC4899',
     min_stock_alert: 3,
     vendor_code: '',
-    season: 'All-Season',
+    season: 'All Season',
     custom_season: '',
     fabric: '',
     brand: '',
@@ -240,10 +243,74 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
     formData: typeof formData;
     selectedSizes: string[];
     setVariants: SetVariantRow[];
+    isBulkLotMode: boolean;
+    bulkTotalCost: number;
+    bulkTotalTransport: number;
   } | null>(null);
   const restockQtyInputRef = useRef<HTMLInputElement>(null);
 
   const activeEditProduct = product || quickEditProduct || null;
+
+  const effectiveLotQty = quickEditProduct
+    ? (Math.max(0, Math.floor(restockAddQty || 0)) > 0
+        ? Math.max(1, Math.floor(restockAddQty || 0))
+        : Math.max(1, formData.stock_quantity || 1))
+    : (!activeEditProduct && setVariants.length > 1
+        ? setVariants.reduce((sum, v) => sum + Math.max(1, v.quantity || 1), 0)
+        : Math.max(1, formData.stock_quantity || 1));
+
+  const computeLotUnitValues = (totalCost: number, totalTransport: number, qty: number, selling: number) => {
+    const safeQty = Math.max(1, qty || 1);
+    const unitPurchase = Math.round(((totalCost || 0) / safeQty) * 100) / 100;
+    const unitTransport = Math.round(((totalTransport || 0) / safeQty) * 100) / 100;
+    const effectiveCost = unitPurchase + unitTransport;
+    const margin = effectiveCost > 0 && selling > 0
+      ? Math.round(((selling - effectiveCost) / effectiveCost) * 10000) / 100
+      : 0;
+    return { unitPurchase, unitTransport, effectiveCost, margin };
+  };
+
+  const lotPreviewValues = computeLotUnitValues(
+    bulkTotalCost,
+    bulkTotalTransport,
+    effectiveLotQty,
+    formData.selling_price
+  );
+
+  useEffect(() => {
+    if (!isBulkLotMode) return;
+    setFormData(prev => {
+      if (
+        prev.purchase_price === lotPreviewValues.unitPurchase &&
+        prev.transportation_cost === lotPreviewValues.unitTransport &&
+        prev.margin_percent === lotPreviewValues.margin
+      ) {
+        return prev;
+      }
+      return {
+        ...prev,
+        purchase_price: lotPreviewValues.unitPurchase,
+        transportation_cost: lotPreviewValues.unitTransport,
+        margin_percent: lotPreviewValues.margin
+      };
+    });
+  }, [isBulkLotMode, lotPreviewValues.unitPurchase, lotPreviewValues.unitTransport, lotPreviewValues.margin]);
+
+  const handleToggleBulkLotMode = () => {
+    if (!isBulkLotMode) {
+      const seededCost = formData.purchase_price > 0
+        ? Math.round(formData.purchase_price * effectiveLotQty * 100) / 100
+        : 0;
+      const seededTransport = formData.transportation_cost > 0
+        ? Math.round(formData.transportation_cost * effectiveLotQty * 100) / 100
+        : 0;
+      setBulkTotalCost(seededCost);
+      setBulkTotalTransport(seededTransport);
+      setIsBulkLotMode(true);
+    } else {
+      setIsBulkLotMode(false);
+    }
+  };
 
   useEffect(() => {
     if (queueListRef.current) {
@@ -455,8 +522,14 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
       speed_dial_color: target.speed_dial_color || '#EC4899',
       min_stock_alert: target.min_stock_alert,
       vendor_code: target.vendor_code || '',
-      season: FESTIVAL_PRESETS.includes(target.season || '') ? (target.season || 'All-Season') : 'Custom',
-      custom_season: FESTIVAL_PRESETS.includes(target.season || '') ? '' : (target.season || ''),
+      season: (() => {
+        const normSeason = (!target.season || target.season.trim().toLowerCase() === 'all-season') ? 'All Season' : target.season.trim();
+        return FESTIVAL_PRESETS.includes(normSeason) ? normSeason : 'Custom';
+      })(),
+      custom_season: (() => {
+        const normSeason = (!target.season || target.season.trim().toLowerCase() === 'all-season') ? 'All Season' : target.season.trim();
+        return FESTIVAL_PRESETS.includes(normSeason) ? '' : normSeason;
+      })(),
       fabric: parsedExisting.styleCode || '',
       brand: target.brand || '',
       gender: target.gender || 'Unisex',
@@ -483,8 +556,11 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
       setLockedMinStockAlert(target.min_stock_alert >= 0 ? target.min_stock_alert : 3);
       setLockedStyleCode(parsedExisting.styleCode || '');
       setLockedTransportationCost(target.transportation_cost || 0);
-      setLockedSeason(FESTIVAL_PRESETS.includes(target.season || '') ? (target.season || 'All-Season') : 'Custom');
-      setLockedCustomSeason(FESTIVAL_PRESETS.includes(target.season || '') ? '' : (target.season || ''));
+      {
+        const normSeason = (!target.season || target.season.trim().toLowerCase() === 'all-season') ? 'All Season' : target.season.trim();
+        setLockedSeason(FESTIVAL_PRESETS.includes(normSeason) ? normSeason : 'Custom');
+        setLockedCustomSeason(FESTIVAL_PRESETS.includes(normSeason) ? '' : normSeason);
+      }
     }
   };
 
@@ -493,9 +569,15 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
       savedAddDraftRef.current = {
         formData: { ...formData },
         selectedSizes: [...selectedSizes],
-        setVariants: [...setVariants]
+        setVariants: [...setVariants],
+        isBulkLotMode,
+        bulkTotalCost,
+        bulkTotalTransport
       };
     }
+    setIsBulkLotMode(false);
+    setBulkTotalCost(0);
+    setBulkTotalTransport(0);
     setQuickEditProduct(target);
     setRestockAddQty(0);
     setQueueRestockStickers(true);
@@ -522,6 +604,9 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
       setFormData(draft.formData);
       setSelectedSizes(draft.selectedSizes);
       setSetVariants(draft.setVariants);
+      setIsBulkLotMode(draft.isBulkLotMode);
+      setBulkTotalCost(draft.bulkTotalCost);
+      setBulkTotalTransport(draft.bulkTotalTransport);
     } else {
       resetFormForNewItem();
     }
@@ -533,6 +618,9 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
   useEffect(() => {
     if (!isOpen) {
       setLockedTransportationCost(0);
+      setIsBulkLotMode(false);
+      setBulkTotalCost(0);
+      setBulkTotalTransport(0);
       setSuccessBanner(null);
       setQuickEditProduct(null);
       setRestockAddQty(0);
@@ -605,7 +693,7 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
       barcode: generateFallbackBarcode(),
       sku: `DLY-${timestamp.slice(-6)}`,
       purchase_price: 0,
-      transportation_cost: isTransportationLocked ? effectiveTransport : 0,
+      transportation_cost: (!isBulkLotMode && isTransportationLocked) ? effectiveTransport : 0,
       selling_price: 0,
       mrp: 0,
       stock_quantity: 1,
@@ -617,7 +705,7 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
       speed_dial_color: '#EC4899',
       min_stock_alert: isMinStockLocked ? effectiveMinAlert : 3,
       vendor_code: isVendorLocked ? lockedVendorCode : '',
-      season: isSeasonLocked ? effectiveSeason : 'All-Season',
+      season: isSeasonLocked ? effectiveSeason : 'All Season',
       custom_season: isSeasonLocked ? effectiveCustomSeason : '',
       fabric: isStyleCodeLocked ? effectiveStyleCode : '',
       brand: '',
@@ -632,6 +720,8 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
     // Fetch exact sequential barcode from backend
     fetchAndApplyNextBarcode();
 
+    setBulkTotalCost(0);
+    setBulkTotalTransport(0);
     setVariantSpeedDialErrors({});
     if (!isSizeLocked) {
       setSelectedSizes([]);
@@ -939,6 +1029,9 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
     const finalSeason = formData.season === 'Custom' 
       ? (formData.custom_season.trim() || 'Custom') 
       : formData.season;
+    const submitPurchasePrice = isBulkLotMode ? lotPreviewValues.unitPurchase : formData.purchase_price;
+    const submitTransportCost = isBulkLotMode ? lotPreviewValues.unitTransport : (formData.transportation_cost || 0);
+    const submitMarginPercent = isBulkLotMode ? lotPreviewValues.margin : formData.margin_percent;
 
     try {
       if (quickEditProduct) {
@@ -952,6 +1045,9 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
           const batchSd = enteredSd && enteredSd.toUpperCase() !== origSd.toUpperCase() ? enteredSd : null;
           const batchPayload = {
             ...formData,
+            purchase_price: submitPurchasePrice,
+            transportation_cost: submitTransportCost,
+            margin_percent: submitMarginPercent,
             barcode: '',
             sku: `DLY-${Date.now().toString().slice(-6)}`,
             stock_quantity: batchQty,
@@ -1009,6 +1105,9 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
               : formData.mrp;
           const restockPayload = {
             ...formData,
+            purchase_price: submitPurchasePrice,
+            transportation_cost: submitTransportCost,
+            margin_percent: submitMarginPercent,
             mrp: effectiveMrp,
             size: selectedSizes[0] || '',
             season: finalSeason,
@@ -1067,6 +1166,9 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
             : formData.mrp;
         const payload = {
           ...formData,
+          purchase_price: submitPurchasePrice,
+          transportation_cost: submitTransportCost,
+          margin_percent: submitMarginPercent,
           mrp: effectiveMrp,
           size: selectedSizes[0] || '',
           season: finalSeason,
@@ -1130,8 +1232,8 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
             color: formData.color || undefined,
             fabric: formData.fabric || undefined,
             season: finalSeason,
-            purchase_price: formData.purchase_price,
-            transportation_cost: formData.transportation_cost || 0.0,
+            purchase_price: submitPurchasePrice,
+            transportation_cost: submitTransportCost,
             selling_price: formData.selling_price,
             mrp: formData.mrp || formData.selling_price || 0.0,
             gst_percent: formData.gst_percent,
@@ -1176,7 +1278,9 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
 
           const singlePayload = {
             ...formData,
-            transportation_cost: formData.transportation_cost || 0.0,
+            purchase_price: submitPurchasePrice,
+            transportation_cost: submitTransportCost,
+            margin_percent: submitMarginPercent,
             mrp: formData.mrp || formData.selling_price || 0.0,
             size: singleSize || undefined,
             season: finalSeason,
@@ -1216,7 +1320,7 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
         }
         setLockedMinStockAlert(formData.min_stock_alert);
         setLockedStyleCode(formData.fabric);
-        if (isTransportationLocked) {
+        if (isTransportationLocked && !isBulkLotMode) {
           setLockedTransportationCost(formData.transportation_cost || 0);
         }
         setLockedSeason(formData.season);
@@ -1904,12 +2008,46 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
                 </div>
               </div>
 
-              {/* SECTION 2: Pricing & Stock (Cleanly Aligned 4-Column Row) */}
-              <div className="grid grid-cols-4 gap-3 bg-slate-50/70 dark:bg-slate-800/40 p-3 rounded-xl border border-slate-200/80 dark:border-slate-800 items-start">
+              {/* SECTION 2: Pricing & Stock (Single-Pc or Bulk Lot Mode) */}
+              <div className={`p-3 rounded-xl border space-y-2 transition-colors ${
+                isBulkLotMode
+                  ? 'bg-amber-50/60 dark:bg-amber-950/20 border-amber-300/90 dark:border-amber-800/70'
+                  : 'bg-slate-50/70 dark:bg-slate-800/40 border-slate-200/80 dark:border-slate-800'
+              }`}>
+                <div className="flex items-center justify-between gap-2 pb-1 border-b border-slate-200/60 dark:border-slate-700/50">
+                  <div className="flex items-center gap-2">
+                    <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                      Pricing &amp; Stock
+                    </span>
+                    {isBulkLotMode && (
+                      <span className="text-[10.5px] font-bold text-amber-700 dark:text-amber-300 bg-amber-100 dark:bg-amber-900/50 px-2 py-0.5 rounded-full">
+                        Lot Cost Mode • Auto ÷ {effectiveLotQty} pc{effectiveLotQty === 1 ? '' : 's'}
+                      </span>
+                    )}
+                  </div>
+                  <button
+                    type="button"
+                    tabIndex={-1}
+                    onClick={handleToggleBulkLotMode}
+                    title="Enter total lot cost & transport for all pieces and auto-calculate per-piece cost"
+                    className={`px-2.5 py-1 rounded-lg text-[11px] font-bold flex items-center gap-1.5 border transition-all ${
+                      isBulkLotMode
+                        ? 'bg-amber-600 hover:bg-amber-500 text-white border-amber-600 shadow-xs'
+                        : 'bg-white hover:bg-slate-100 dark:bg-slate-900 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 border-slate-300 dark:border-slate-700'
+                    }`}
+                  >
+                    <Package className="w-3.5 h-3.5" />
+                    <span>{isBulkLotMode ? 'Bulk / Lot: ON' : 'Bulk / Lot Cost'}</span>
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-4 gap-3 items-start">
                 <div>
                   <div className="h-5 flex items-center justify-between mb-1">
-                    <label className="font-bold text-slate-600 dark:text-slate-300 truncate">
-                      {quickEditProduct && quickAddQty > 0 ? 'Batch Cost (₹)' : 'Purchase Cost (₹)'}
+                    <label className={`font-bold truncate ${isBulkLotMode ? 'text-amber-800 dark:text-amber-300' : 'text-slate-600 dark:text-slate-300'}`}>
+                      {isBulkLotMode
+                        ? 'Total Lot Cost (₹)'
+                        : quickEditProduct && quickAddQty > 0 ? 'Batch Cost (₹)' : 'Purchase Cost (₹)'}
                     </label>
                     {quickEditProduct && (
                       <span className="text-[10px] font-mono text-indigo-600 dark:text-indigo-400 font-bold shrink-0">
@@ -1917,24 +2055,39 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
                       </span>
                     )}
                   </div>
-                  <input
-                    type="number"
-                    value={formData.purchase_price || ''}
-                    onFocus={(e) => e.currentTarget.select()}
-                    onClick={(e) => e.currentTarget.select()}
-                    onChange={(e) => handlePriceChange(parseFloat(e.target.value) || 0, formData.transportation_cost, formData.selling_price)}
-                    placeholder="0"
-                    className="w-full h-8 px-2.5 font-mono font-bold bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 focus:border-pink-500 rounded-lg focus:outline-none"
-                    min="0"
-                  />
+                  {isBulkLotMode ? (
+                    <input
+                      type="number"
+                      step="any"
+                      value={bulkTotalCost || ''}
+                      onFocus={(e) => e.currentTarget.select()}
+                      onClick={(e) => e.currentTarget.select()}
+                      onChange={(e) => setBulkTotalCost(Math.max(0, parseFloat(e.target.value) || 0))}
+                      placeholder="e.g. 113"
+                      className="w-full h-8 px-2.5 font-mono font-bold bg-white dark:bg-slate-900 border-2 border-amber-400 dark:border-amber-700 focus:border-amber-600 rounded-lg focus:outline-none"
+                      min="0"
+                    />
+                  ) : (
+                    <input
+                      type="number"
+                      step="any"
+                      value={formData.purchase_price || ''}
+                      onFocus={(e) => e.currentTarget.select()}
+                      onClick={(e) => e.currentTarget.select()}
+                      onChange={(e) => handlePriceChange(parseFloat(e.target.value) || 0, formData.transportation_cost, formData.selling_price)}
+                      placeholder="0"
+                      className="w-full h-8 px-2.5 font-mono font-bold bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 focus:border-pink-500 rounded-lg focus:outline-none"
+                      min="0"
+                    />
+                  )}
                 </div>
 
                 <div>
                   <div className="h-5 flex items-center justify-between mb-1">
-                    <label className="font-bold text-slate-600 dark:text-slate-300 truncate">
-                      Transport (₹)
+                    <label className={`font-bold truncate ${isBulkLotMode ? 'text-amber-800 dark:text-amber-300' : 'text-slate-600 dark:text-slate-300'}`}>
+                      {isBulkLotMode ? 'Total Transport (₹)' : 'Transport (₹)'}
                     </label>
-                    {!activeEditProduct && (
+                    {!activeEditProduct && !isBulkLotMode && (
                       <LockToggleButton
                         locked={isTransportationLocked}
                         onToggle={() => setIsTransportationLocked(!isTransportationLocked)}
@@ -1942,28 +2095,43 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
                       />
                     )}
                   </div>
-                  <input
-                    type="number"
-                    value={formData.transportation_cost || ''}
-                    onFocus={(e) => e.currentTarget.select()}
-                    onClick={(e) => e.currentTarget.select()}
-                    onChange={(e) => {
-                      const val = parseFloat(e.target.value) || 0;
-                      if (!activeEditProduct && isTransportationLocked) {
-                        setLockedTransportationCost(val);
-                      }
-                      handlePriceChange(formData.purchase_price, val, formData.selling_price);
-                    }}
-                    placeholder="0"
-                    className="w-full h-8 px-2.5 font-mono font-bold bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 focus:border-pink-500 rounded-lg focus:outline-none"
-                    min="0"
-                  />
+                  {isBulkLotMode ? (
+                    <input
+                      type="number"
+                      step="any"
+                      value={bulkTotalTransport || ''}
+                      onFocus={(e) => e.currentTarget.select()}
+                      onClick={(e) => e.currentTarget.select()}
+                      onChange={(e) => setBulkTotalTransport(Math.max(0, parseFloat(e.target.value) || 0))}
+                      placeholder="e.g. 10"
+                      className="w-full h-8 px-2.5 font-mono font-bold bg-white dark:bg-slate-900 border-2 border-amber-400 dark:border-amber-700 focus:border-amber-600 rounded-lg focus:outline-none"
+                      min="0"
+                    />
+                  ) : (
+                    <input
+                      type="number"
+                      step="any"
+                      value={formData.transportation_cost || ''}
+                      onFocus={(e) => e.currentTarget.select()}
+                      onClick={(e) => e.currentTarget.select()}
+                      onChange={(e) => {
+                        const val = parseFloat(e.target.value) || 0;
+                        if (!activeEditProduct && isTransportationLocked) {
+                          setLockedTransportationCost(val);
+                        }
+                        handlePriceChange(formData.purchase_price, val, formData.selling_price);
+                      }}
+                      placeholder="0"
+                      className="w-full h-8 px-2.5 font-mono font-bold bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 focus:border-pink-500 rounded-lg focus:outline-none"
+                      min="0"
+                    />
+                  )}
                 </div>
 
                 <div>
                   <div className="h-5 flex items-center justify-between mb-1">
                     <label className="font-bold text-slate-600 dark:text-slate-300 truncate">
-                      Selling Price (₹) *
+                      {isBulkLotMode ? 'Selling / Pc (₹) *' : 'Selling Price (₹) *'}
                     </label>
                   </div>
                   <input
@@ -2051,6 +2219,30 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
                     </>
                   )}
                 </div>
+                </div>
+
+                {isBulkLotMode && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-white/90 dark:bg-slate-900/90 border border-amber-300/80 dark:border-amber-800/70 text-[11px] font-mono">
+                    <div className="flex flex-wrap items-center gap-2 text-slate-700 dark:text-slate-200">
+                      <span className="font-sans font-bold text-amber-700 dark:text-amber-300">Per Pc Auto-Calc:</span>
+                      <span>Purchase <strong>₹{lotPreviewValues.unitPurchase.toFixed(2)}</strong></span>
+                      <span>+</span>
+                      <span>Transport <strong>₹{lotPreviewValues.unitTransport.toFixed(2)}</strong></span>
+                      <span>=</span>
+                      <span className="text-slate-900 dark:text-white font-bold">Cost ₹{lotPreviewValues.effectiveCost.toFixed(2)}/pc</span>
+                      {!activeEditProduct && setVariants.length > 1 && (
+                        <span className="font-sans text-[10px] text-amber-700 dark:text-amber-400">(across {setVariants.length} sizes)</span>
+                      )}
+                    </div>
+                    <div className="flex items-center gap-2">
+                      {formData.selling_price > 0 && (
+                        <span className={(formData.selling_price - lotPreviewValues.effectiveCost) >= 0 ? 'text-emerald-600 font-bold' : 'text-rose-600 font-bold'}>
+                          Profit ₹{(formData.selling_price - lotPreviewValues.effectiveCost).toFixed(2)}/pc ({lotPreviewValues.margin}%)
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                )}
               </div>
 
               {/* SECTION 3: Category, Subcategory, Vendor & Color (Cleanly Aligned 4-Column Row) */}

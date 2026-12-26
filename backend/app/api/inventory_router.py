@@ -1515,6 +1515,8 @@ async def import_inventory_excel(
         fabric = clean_text_field(row.get("fabric", "")) or None
         vendor_code = clean_text_field(row.get("vendor_code", row.get("vendor", ""))) or None
         season = clean_text_field(row.get("season___festival", row.get("season", row.get("festival", "")))) or None
+        if season and season.lower() == "all-season":
+            season = "All Season"
         speed_dial = clean_text_field(row.get("speed_dial_code", row.get("speed_dial", ""))) or None
 
         def safe_float(v, default=0.0):

@@ -1345,7 +1345,7 @@ def get_subcategory_products(
 
 @router.get("/seasonal-intelligence")
 def get_seasonal_demand_intelligence(
-    season: Optional[str] = Query(None, description="Festival / Season e.g. Navratri, Winter, Monsoon / Rainy, All-Season"),
+    season: Optional[str] = Query(None, description="Festival / Season e.g. Navratri, Winter, Monsoon / Rainy, All Season"),
     category_id: Optional[int] = Query(None),
     subcategory_id: Optional[int] = Query(None),
     search: Optional[str] = Query(None),
@@ -1502,7 +1502,7 @@ def get_seasonal_demand_intelligence(
             peak_window = peak_month_name
     else:
         peak_month_name = "N/A"
-        peak_window = "All-Season"
+        peak_window = "All Season"
 
     # 6. Top Seasonal Products & Size Breakdown (Prioritize sold items, limit 150)
     sold_subq = db.query(
@@ -1531,7 +1531,7 @@ def get_seasonal_demand_intelligence(
         base_name = p.name.strip()
         cat_id = p.category_id or 0
         sub_id = p.subcategory_id or 0
-        season_val = (p.season or 'All-Season').strip()
+        season_val = (p.season or 'All Season').strip()
         group_key = (base_name.lower(), cat_id, sub_id, season_val.lower())
         groups[group_key].append(p)
 
@@ -1556,7 +1556,7 @@ def get_seasonal_demand_intelligence(
         p_name = sample_prod.name.strip()
         c_name = sample_prod.category.name if sample_prod.category else "Unassigned"
         s_name = sample_prod.subcategory.name if sample_prod.subcategory else "General"
-        p_season = sample_prod.season or "All-Season"
+        p_season = sample_prod.season or "All Season"
 
         group_ordered = 0
         group_sold = 0
@@ -1642,7 +1642,7 @@ def get_seasonal_demand_intelligence(
 
     # 7. Available Filters
     preset_seasons = [
-        'All-Season', 'Summer', 'Winter', 'Monsoon / Rainy',
+        'All Season', 'Summer', 'Winter', 'Monsoon / Rainy',
         'Navratri', 'Diwali', 'Holi', 'Makar Sankranti',
         'Maha Shivratri', 'Gudi Padwa', 'Janmashtami',
         'Christmas', 'Chhath Puja', 'Ekadashi'

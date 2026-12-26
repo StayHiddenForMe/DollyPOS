@@ -58,7 +58,7 @@ class ProductMultiSizeCreate(BaseModel):
     variants: Optional[List[ProductVariantItem]] = None  # Specific size + color + quantity set variants
     color: Optional[str] = None
     fabric: Optional[str] = None
-    season: Optional[str] = "All-Season"
+    season: Optional[str] = "All Season"
     purchase_price: float = 0.0
     transportation_cost: float = 0.0
     selling_price: float = 0.0

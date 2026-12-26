@@ -286,7 +286,7 @@ export const SeasonalDemandIntelligence: React.FC = () => {
           <span className="text-[10px] font-bold text-slate-400 mr-1 flex items-center gap-1">
             <Filter className="w-3 h-3" /> Quick Filter:
           </span>
-          {['ALL', 'Navratri', 'Winter', 'Monsoon / Rainy', 'Diwali', 'Summer', 'All-Season'].map(preset => (
+          {['ALL', 'Navratri', 'Winter', 'Monsoon / Rainy', 'Diwali', 'Summer', 'All Season'].map(preset => (
             <button
               key={preset}
               onClick={() => setSelectedSeason(preset)}
@@ -399,7 +399,7 @@ export const SeasonalDemandIntelligence: React.FC = () => {
             <div className="mt-1">
               <span className="text-base font-black text-rose-600 dark:text-rose-400 flex items-center gap-1">
                 <Flame className="w-4 h-4 text-rose-500 shrink-0" />
-                <span className="truncate">{summary.peak_window || 'All-Season'}</span>
+                <span className="truncate">{summary.peak_window || 'All Season'}</span>
               </span>
               <span className="text-[10px] text-slate-400 block mt-0.5">Highest sales surge</span>
             </div>

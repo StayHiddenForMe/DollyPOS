@@ -182,6 +182,7 @@ def seed_initial_data():
             "CREATE INDEX IF NOT EXISTS idx_products_sku_trgm ON products USING gin (sku gin_trgm_ops);",
             "CREATE TABLE IF NOT EXISTS mobile_print_queue (id SERIAL PRIMARY KEY, product_id INTEGER, product_name VARCHAR(200) NOT NULL, barcode VARCHAR(100) NOT NULL, size VARCHAR(50), color VARCHAR(50), fabric VARCHAR(100), mrp FLOAT DEFAULT 0.0 NOT NULL, selling_price FLOAT DEFAULT 0.0 NOT NULL, copies INTEGER DEFAULT 1 NOT NULL, source VARCHAR(20) DEFAULT 'MOBILE' NOT NULL, created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP NOT NULL);",
             "ALTER TABLE lost_demand_logs ADD COLUMN IF NOT EXISTS source VARCHAR(20) DEFAULT 'DESKTOP';",
+            "UPDATE products SET season = 'All Season' WHERE LOWER(TRIM(season)) = 'all-season';",
         ]
         log_main(f"Executing {len(migration_statements)} migration statements...")
         for stmt in migration_statements:
