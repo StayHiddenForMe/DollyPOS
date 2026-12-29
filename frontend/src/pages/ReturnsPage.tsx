@@ -21,8 +21,17 @@ import {
   Share2,
   Loader2
 } from 'lucide-react';
-import { formatINR, playSuccessChime, formatISTDate } from '../utils/formatters';
+import { formatINR, playSuccessChime, formatISTDate, formatBillItemName } from '../utils/formatters';
 import { OWNER_SIGNATURE_FOOTER } from '../config/branding';
+import { formatReceiptText, hasReceiptFormatCodes } from '../utils/formatReceiptText';
+
+const formatReturnItemMeta = (size?: string, color?: string, taxPercent?: number, extra?: string) => {
+  const szCol = [size?.trim(), color?.trim()].filter(Boolean).join(':');
+  const taxText = extra || (Number(taxPercent || 0) > 0 ? `GST ${taxPercent}%` : '');
+  if (szCol && taxText) return `${szCol} (${taxText})`;
+  if (taxText) return `(${taxText})`;
+  return szCol;
+};
 
 interface ReturnItemState {
   product_id: number;
@@ -899,14 +908,19 @@ export const ReturnsPage: React.FC = () => {
                     {(settings?.shop_name || 'Dolly Toys & Kids Wear').replace(/\band\b/gi, '&')}
                   </h2>
                   {settings?.tag_line && (
-                    <p 
-                      className={`text-[10px] text-black italic ${settings?.is_tagline_bold ? 'font-black tracking-tight' : 'font-bold'}`}
-                      style={settings?.is_tagline_bold ? { fontWeight: 900, WebkitTextStroke: '0.4px #000' } : {}}
+                    <p
+                      className={`text-[10px] text-black ${hasReceiptFormatCodes(settings.tag_line) ? 'not-italic font-normal' : 'italic'} ${!hasReceiptFormatCodes(settings.tag_line) && (settings?.is_tagline_bold ? 'font-black tracking-tight' : 'font-bold')}`}
+                      style={settings?.is_tagline_bold && !hasReceiptFormatCodes(settings.tag_line) ? { fontWeight: 900, WebkitTextStroke: '0.4px #000' } : (hasReceiptFormatCodes(settings.tag_line) ? { fontWeight: 500, WebkitTextStroke: '0px' } : {})}
                     >
-                      {settings?.is_tagline_bold ? <strong>{settings.tag_line}</strong> : settings.tag_line}
+                      {settings?.is_tagline_bold && !hasReceiptFormatCodes(settings.tag_line) ? <strong>{formatReceiptText(settings.tag_line, 'rtg')}</strong> : formatReceiptText(settings.tag_line, 'rtg')}
                     </p>
                   )}
-                  <p className="text-[10.5px] font-bold text-black mt-[5px] mb-[5px] leading-tight">{settings?.address || 'Agra Road, Near Mahatma Gandhi Statue, Dhule'}</p>
+                  <p
+                    className={`text-[10.5px] text-black mt-[5px] mb-[5px] leading-tight ${hasReceiptFormatCodes(settings?.address) ? 'font-normal' : 'font-bold'}`}
+                    style={hasReceiptFormatCodes(settings?.address) ? { fontWeight: 500, WebkitTextStroke: '0px' } : {}}
+                  >
+                    {formatReceiptText(settings?.address || 'Agra Road, Near Mahatma Gandhi Statue, Dhule', 'raddr')}
+                  </p>
                   {settings?.mobile && (
                     <p className="text-[11px] font-bold text-black mt-[2px]">Mob: {settings.mobile}</p>
                   )}
@@ -946,12 +960,12 @@ export const ReturnsPage: React.FC = () => {
                 </div>
 
                 {/* Items Table */}
-                <div className="py-1.5 border-b border-dashed border-black">
+                <div className="py-1 border-b border-dashed border-black">
                   <div className="flex justify-between font-black pb-1 text-[10.5px] uppercase text-black">
-                    <span className="flex-1 min-w-0 pr-1.5 text-left">Item</span>
-                    <span className="w-7 text-center shrink-0">Qty</span>
-                    <span className="w-14 text-right shrink-0 pr-2">Rate</span>
-                    <span className="w-16 text-right shrink-0">Total</span>
+                    <span className="flex-1 min-w-0 pr-1 text-left">Item</span>
+                    <span className="w-6 text-center shrink-0">Qty</span>
+                    <span className="w-11 text-right shrink-0 pr-1">Rate</span>
+                    <span className="w-12 text-right shrink-0">Total</span>
                   </div>
                   {/* Divider Line immediately after column headers */}
                   <div className="border-b border-dashed border-black mb-1"></div>
@@ -962,18 +976,19 @@ export const ReturnsPage: React.FC = () => {
                       const unitTax = r.unit_tax || (r.tax_amount ? r.tax_amount / (r.quantity || 1) : 0);
                       const basePrice = r.unit_price || r.refund_price || 0;
                       const grossPrice = r.gross_unit_price || (basePrice + unitTax);
+                      const taxNote = unitTax > 0 ? `Base ₹${basePrice} + GST ₹${unitTax.toFixed(2)}` : undefined;
+                      const metaLine = formatReturnItemMeta(r.size, r.color, r.tax_percent, taxNote);
                       return (
-                        <div key={`ret-${idx}`} className="py-1 flex justify-between items-start text-[10.5px] text-black">
-                          <div className="flex-1 min-w-0 pr-1.5 flex flex-col text-left">
-                            <span className="font-bold text-black line-clamp-2 leading-tight break-words">[RETURN] {r.item_name}</span>
-                            <span className="text-[10px] font-semibold text-black">
-                              {r.size ? `Sz:${r.size} ` : ''}{r.color ? `Col:${r.color} ` : ''}
-                              {unitTax > 0 ? `(Base ₹${basePrice} + GST ₹${unitTax.toFixed(2)})` : (Number(r.tax_percent || 0) > 0 ? `(GST ${r.tax_percent}%)` : '')}
-                            </span>
+                        <div key={`ret-${idx}`} className="py-0.5 flex justify-between items-start text-[10.5px] text-black">
+                          <div className="flex-1 min-w-0 pr-1 text-left leading-tight break-words">
+                            <span className="font-bold text-black">[RETURN] {formatBillItemName(r.item_name)}</span>
+                            {metaLine ? (
+                              <span className="text-[10px] font-semibold text-black"> {metaLine}</span>
+                            ) : null}
                           </div>
-                          <span className="w-7 text-center font-black text-black shrink-0">{r.quantity}</span>
-                          <span className="w-14 text-right font-bold text-black shrink-0 pr-2">₹{grossPrice.toFixed(2)}</span>
-                          <span className="w-16 text-right font-black text-black shrink-0">-₹{(grossPrice * r.quantity).toFixed(2)}</span>
+                          <span className="w-6 text-center font-black text-black shrink-0">{r.quantity}</span>
+                          <span className="w-11 text-right font-bold text-black shrink-0 pr-1">₹{Number(grossPrice.toFixed(2))}</span>
+                          <span className="w-12 text-right font-black text-black shrink-0">-₹{Number((grossPrice * r.quantity).toFixed(2))}</span>
                         </div>
                       );
                     })}
@@ -984,20 +999,18 @@ export const ReturnsPage: React.FC = () => {
                       const size = e.product?.size || e.size;
                       const color = e.product?.color || e.color;
                       const gstRate = e.product?.gst_percent || e.tax_percent || 0;
+                      const metaLine = formatReturnItemMeta(size, color, gstRate);
                       return (
-                        <div key={`ex-${idx}`} className="py-1 flex justify-between items-start text-[10.5px] text-black">
-                          <div className="flex-1 min-w-0 pr-1.5 flex flex-col text-left">
-                            <span className="font-bold text-black line-clamp-2 leading-tight break-words">[EXCH] {name}</span>
-                            {(size || color || Number(gstRate) > 0) && (
-                              <span className="text-[10px] font-bold text-black">
-                                {size ? `Sz:${size} ` : ''}{color ? `Col:${color} ` : ''}
-                                {Number(gstRate) > 0 ? `(GST ${gstRate}%)` : ''}
-                              </span>
-                            )}
+                        <div key={`ex-${idx}`} className="py-0.5 flex justify-between items-start text-[10.5px] text-black">
+                          <div className="flex-1 min-w-0 pr-1 text-left leading-tight break-words">
+                            <span className="font-bold text-black">[EXCH] {formatBillItemName(name)}</span>
+                            {metaLine ? (
+                              <span className="text-[10px] font-semibold text-black"> {metaLine}</span>
+                            ) : null}
                           </div>
-                          <span className="w-7 text-center font-black text-black shrink-0">{e.quantity}</span>
-                          <span className="w-14 text-right font-bold text-black shrink-0 pr-2">₹{e.unit_price}</span>
-                          <span className="w-16 text-right font-black text-black shrink-0">+₹{e.unit_price * e.quantity}</span>
+                          <span className="w-6 text-center font-black text-black shrink-0">{e.quantity}</span>
+                          <span className="w-11 text-right font-bold text-black shrink-0 pr-1">₹{e.unit_price}</span>
+                          <span className="w-12 text-right font-black text-black shrink-0">+₹{e.unit_price * e.quantity}</span>
                         </div>
                       );
                     })}
@@ -1005,7 +1018,7 @@ export const ReturnsPage: React.FC = () => {
                 </div>
 
                 {/* Financial Summary */}
-                <div className="py-2 border-b border-dashed border-black space-y-1 text-[11px] text-black font-semibold">
+                <div className="py-1 border-b border-dashed border-black space-y-1 text-[11px] text-black font-semibold">
                   <div className="flex justify-between">
                     <span>Return Credit:</span>
                     <span className="font-bold text-black">- {formatINR(exchangeReceipt.total_returned_value)}</span>
@@ -1047,8 +1060,8 @@ export const ReturnsPage: React.FC = () => {
 
                   {/* No of items & Total Quantity */}
                   <div className="border-t border-dotted border-black pt-1.5 mt-1 text-[11px] font-bold text-black flex justify-between">
-                    <span>No of items : <strong className="font-black text-black">{(exchangeReceipt.returned_items?.length || 0) + (exchangeReceipt.exchange_items?.length || 0)}</strong></span>
-                    <span>Total Quantity : <strong className="font-black text-black">{(exchangeReceipt.returned_items?.reduce((s: number, i: any) => s + (i.quantity || 0), 0) || 0) + (exchangeReceipt.exchange_items?.reduce((s: number, i: any) => s + (i.quantity || 0), 0) || 0)}</strong></span>
+                    <span>Items: <strong className="font-black text-black">{(exchangeReceipt.returned_items?.length || 0) + (exchangeReceipt.exchange_items?.length || 0)}</strong></span>
+                    <span>Total Qty: <strong className="font-black text-black">{(exchangeReceipt.returned_items?.reduce((s: number, i: any) => s + (i.quantity || 0), 0) || 0) + (exchangeReceipt.exchange_items?.reduce((s: number, i: any) => s + (i.quantity || 0), 0) || 0)}</strong></span>
                   </div>
                 </div>
 
@@ -1060,55 +1073,55 @@ export const ReturnsPage: React.FC = () => {
                       {settings?.show_instagram_on_bill && settings?.instagram_handle && (
                         <div className="flex items-start py-0.5">
                           <span className="font-bold text-black shrink-0">Instagram:</span>
-                          <span className="font-semibold text-black ml-1 break-all flex-1">{settings.instagram_handle}</span>
+                          <span className="font-normal text-black ml-1 break-all flex-1" style={hasReceiptFormatCodes(settings.instagram_handle) ? { fontWeight: 500, WebkitTextStroke: '0px' } : { fontWeight: 600 }}>{formatReceiptText(settings.instagram_handle, 'rig')}</span>
                         </div>
                       )}
                       {settings?.show_facebook_on_bill && settings?.facebook_handle && (
                         <div className="flex items-start py-0.5">
                           <span className="font-bold text-black shrink-0">Facebook:</span>
-                          <span className="font-semibold text-black ml-1 break-all flex-1">{settings.facebook_handle}</span>
+                          <span className="font-normal text-black ml-1 break-all flex-1" style={hasReceiptFormatCodes(settings.facebook_handle) ? { fontWeight: 500, WebkitTextStroke: '0px' } : { fontWeight: 600 }}>{formatReceiptText(settings.facebook_handle, 'rfb')}</span>
                         </div>
                       )}
                       {settings?.show_threads_on_bill && settings?.threads_handle && (
                         <div className="flex items-start py-0.5">
                           <span className="font-bold text-black shrink-0">Threads:</span>
-                          <span className="font-semibold text-black ml-1 break-all flex-1">{settings.threads_handle}</span>
+                          <span className="font-normal text-black ml-1 break-all flex-1" style={hasReceiptFormatCodes(settings.threads_handle) ? { fontWeight: 500, WebkitTextStroke: '0px' } : { fontWeight: 600 }}>{formatReceiptText(settings.threads_handle, 'rth')}</span>
                         </div>
                       )}
                       {settings?.show_website_on_bill && settings?.website_url && (
                         <div className="flex items-start py-0.5">
                           <span className="font-bold text-black shrink-0">Website:</span>
-                          <span className="font-semibold text-black ml-1 break-all flex-1">{settings.website_url}</span>
+                          <span className="font-normal text-black ml-1 break-all flex-1" style={hasReceiptFormatCodes(settings.website_url) ? { fontWeight: 500, WebkitTextStroke: '0px' } : { fontWeight: 600 }}>{formatReceiptText(settings.website_url, 'rweb')}</span>
                         </div>
                       )}
                       {settings?.show_custom_social_on_bill && settings?.custom_social_handle && (
                         <div className="flex items-start py-0.5">
                           <span className="font-bold text-black shrink-0">{settings.custom_social_label || 'Social'}:</span>
-                          <span className="font-semibold text-black ml-1 break-all flex-1">{settings.custom_social_handle}</span>
+                          <span className="font-normal text-black ml-1 break-all flex-1" style={hasReceiptFormatCodes(settings.custom_social_handle) ? { fontWeight: 500, WebkitTextStroke: '0px' } : { fontWeight: 600 }}>{formatReceiptText(settings.custom_social_handle, 'rcs1')}</span>
                         </div>
                       )}
                       {settings?.show_custom_social_on_bill2 && settings?.custom_social_handle2 && (
                         <div className="flex items-start py-0.5">
                           <span className="font-bold text-black shrink-0">{settings.custom_social_label2 || 'Social 2'}:</span>
-                          <span className="font-semibold text-black ml-1 break-all flex-1">{settings.custom_social_handle2}</span>
+                          <span className="font-normal text-black ml-1 break-all flex-1" style={hasReceiptFormatCodes(settings.custom_social_handle2) ? { fontWeight: 500, WebkitTextStroke: '0px' } : { fontWeight: 600 }}>{formatReceiptText(settings.custom_social_handle2, 'rcs2')}</span>
                         </div>
                       )}
                       {settings?.show_custom_social_on_bill3 && settings?.custom_social_handle3 && (
                         <div className="flex items-start py-0.5">
                           <span className="font-bold text-black shrink-0">{settings.custom_social_label3 || 'Social 3'}:</span>
-                          <span className="font-semibold text-black ml-1 break-all flex-1">{settings.custom_social_handle3}</span>
+                          <span className="font-normal text-black ml-1 break-all flex-1" style={hasReceiptFormatCodes(settings.custom_social_handle3) ? { fontWeight: 500, WebkitTextStroke: '0px' } : { fontWeight: 600 }}>{formatReceiptText(settings.custom_social_handle3, 'rcs3')}</span>
                         </div>
                       )}
                       {settings?.show_custom_social_on_bill4 && settings?.custom_social_handle4 && (
                         <div className="flex items-start py-0.5">
                           <span className="font-bold text-black shrink-0">{settings.custom_social_label4 || 'Social 4'}:</span>
-                          <span className="font-semibold text-black ml-1 break-all flex-1">{settings.custom_social_handle4}</span>
+                          <span className="font-normal text-black ml-1 break-all flex-1" style={hasReceiptFormatCodes(settings.custom_social_handle4) ? { fontWeight: 500, WebkitTextStroke: '0px' } : { fontWeight: 600 }}>{formatReceiptText(settings.custom_social_handle4, 'rcs4')}</span>
                         </div>
                       )}
                       {settings?.show_custom_social_on_bill5 && settings?.custom_social_handle5 && (
                         <div className="flex items-start py-0.5">
                           <span className="font-bold text-black shrink-0">{settings.custom_social_label5 || 'Social 5'}:</span>
-                          <span className="font-semibold text-black ml-1 break-all flex-1">{settings.custom_social_handle5}</span>
+                          <span className="font-normal text-black ml-1 break-all flex-1" style={hasReceiptFormatCodes(settings.custom_social_handle5) ? { fontWeight: 500, WebkitTextStroke: '0px' } : { fontWeight: 600 }}>{formatReceiptText(settings.custom_social_handle5, 'rcs5')}</span>
                         </div>
                       )}
                     </div>
@@ -1119,22 +1132,22 @@ export const ReturnsPage: React.FC = () => {
                 {settings?.show_terms_on_bill && settings?.terms_and_conditions && (
                   <div className="py-2 text-left text-[9.5px] text-black border-b border-dashed border-black space-y-0.5 font-bold">
                     <span className="font-black uppercase tracking-wider block text-center text-[10px] text-black">Terms & Conditions</span>
-                    <p className="whitespace-pre-line leading-tight text-black font-semibold">{settings.terms_and_conditions}</p>
+                    <p className="leading-tight text-black font-normal" style={hasReceiptFormatCodes(settings.terms_and_conditions) ? { fontWeight: 500, WebkitTextStroke: '0px' } : { fontWeight: 600 }}>{formatReceiptText(settings.terms_and_conditions, 'rtc')}</p>
                   </div>
                 )}
 
                 {/* Bill Footer: Software powered by Dolly POS and Since 2002 on EXACT SAME SINGLE LINE */}
                 <div className="text-center pt-2.5 text-black space-y-1 font-semibold">
-                  <p 
-                    className={`italic text-black ${settings?.is_footer_bold ? 'font-black' : 'font-bold'}`}
-                    style={{ 
-                      fontSize: settings?.footer_font_size || '9.5px', 
-                      lineHeight: 1.15,
-                      fontWeight: settings?.is_footer_bold ? 900 : 700,
-                      WebkitTextStroke: settings?.is_footer_bold ? '0.35px #000' : 'none'
+                  <p
+                    className={`text-black ${hasReceiptFormatCodes(settings?.bill_footer) ? 'not-italic font-normal' : (settings?.is_footer_bold ? 'italic font-black' : 'italic font-bold')}`}
+                    style={{
+                      fontSize: settings?.footer_font_size || '9.5px',
+                      lineHeight: 1.2,
+                      fontWeight: hasReceiptFormatCodes(settings?.bill_footer) ? 500 : (settings?.is_footer_bold ? 900 : 700),
+                      WebkitTextStroke: hasReceiptFormatCodes(settings?.bill_footer) ? '0px' : (settings?.is_footer_bold ? '0.35px #000' : 'none')
                     }}
                   >
-                    {settings?.is_footer_bold ? <strong>{settings?.bill_footer || 'Thank you for shopping at Dolly Toys & Kids Wear!'}</strong> : (settings?.bill_footer || 'Thank you for shopping at Dolly Toys & Kids Wear!')}
+                    {settings?.is_footer_bold && !hasReceiptFormatCodes(settings?.bill_footer) ? <strong>{formatReceiptText(settings?.bill_footer || 'Thank you for shopping at Dolly Toys & Kids Wear!', 'rft')}</strong> : formatReceiptText(settings?.bill_footer || 'Thank you for shopping at Dolly Toys & Kids Wear!', 'rft')}
                   </p>
                   <p 
                     className={`pt-1 text-black flex items-center justify-center space-x-1.5 ${settings?.is_power_footer_bold ? 'font-black' : 'font-bold'}`}
