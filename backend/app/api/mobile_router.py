@@ -21,7 +21,7 @@ from app.models.customer import Customer
 from app.models.expense import Expense, ExpenseCategory
 from app.models.category import Category, Subcategory
 from app.models.settings import StoreSettings
-from app.models.return_order import ReturnOrder, ReturnItem
+from app.models.return_order import ReturnOrder, ReturnItem, ReturnType
 from app.models.lost_demand import LostDemand, LostDemandStatus, LostDemandUrgency
 from app.models.product_price_history import ProductPriceHistory
 from app.models.mobile_print_queue import MobilePrintQueueItem
@@ -264,31 +264,76 @@ def get_mobile_dashboard_overview(
     # Convert IST date boundaries to UTC for database querying
     s_utc, e_utc = get_utc_range_for_ist(s_str, e_str)
 
-    # 1. Invoices Query
+    # 1. Invoices Query (exclude cancelled & held bills — exact parity with Desktop Reports & Dashboard)
     invoices = db.query(Invoice).filter(
         Invoice.created_at >= s_utc,
         Invoice.created_at <= e_utc,
-        Invoice.is_cancelled == False
+        Invoice.is_cancelled == False,
+        Invoice.is_held == False
     ).all()
 
     bill_count = len(invoices)
+    total_grand = float(sum(inv.grand_total or 0.0 for inv in invoices))
     gross_sales = float(sum(inv.subtotal or inv.grand_total for inv in invoices))
-    net_sales = float(sum(inv.grand_total for inv in invoices))
     total_tax = float(sum(inv.tax_amount or 0.0 for inv in invoices))
-    total_discount = float(sum(inv.discount_amount or 0.0 for inv in invoices))
-    avg_bill = round(net_sales / bill_count, 2) if bill_count > 0 else 0.0
+    # Exclude RETURN_EXCHANGE credits from Discounts Given (returned items are NOT discounts!)
+    total_discount = float(sum(
+        0.0 if (getattr(inv, 'discount_type', None) == 'RETURN_EXCHANGE' or (inv.notes and 'Exchange for Return' in str(inv.notes)))
+        else (inv.discount_amount or 0.0)
+        for inv in invoices
+    ))
+    avg_bill = round(total_grand / bill_count, 2) if bill_count > 0 else 0.0
 
-    # 2. Cost of Goods Sold (COGS) & Profit Calculations
+    # 2. Cost of Goods Sold (COGS), Restocked Returns & Net Tax — exact parity with Desktop Reports P&L
     invoice_ids = [inv.id for inv in invoices]
-    total_cogs = 0.0
+    gross_cogs = 0.0
     if invoice_ids:
         cogs_query = (
             db.query(func.coalesce(func.sum(InvoiceItem.quantity * InvoiceItem.cost_price), 0.0))
             .filter(InvoiceItem.invoice_id.in_(invoice_ids))
             .scalar()
         )
-        total_cogs = float(cogs_query or 0.0)
+        gross_cogs = float(cogs_query or 0.0)
 
+    period_refunds = db.query(ReturnOrder).options(joinedload(ReturnOrder.items)).filter(
+        ReturnOrder.created_at >= s_utc,
+        ReturnOrder.created_at <= e_utc
+    ).all()
+    cash_refunds = float(sum(
+        r.total_refund_amount or 0.0 for r in period_refunds
+        if r.return_type in (ReturnType.REFUND_CASH, ReturnType.REFUND_UPI)
+    ))
+    returned_cogs = 0.0
+    returned_tax = 0.0
+    for r in period_refunds:
+        for itm in r.items:
+            t_amt = float(itm.tax_amount or 0.0)
+            if t_amt <= 0.0 and itm.tax_percent:
+                t_amt = round((float(itm.refund_price or 0.0) * float(itm.tax_percent) / 100.0) * itm.quantity, 2)
+            returned_tax += t_amt
+            if itm.restocked:
+                cost_found = None
+                if r.invoice_id:
+                    inv_item = db.query(InvoiceItem).filter(
+                        InvoiceItem.invoice_id == r.invoice_id,
+                        (InvoiceItem.product_id == itm.product_id) | (InvoiceItem.barcode == itm.barcode)
+                    ).first()
+                    if inv_item and inv_item.cost_price is not None:
+                        cost_found = float(inv_item.cost_price)
+                if cost_found is None:
+                    p_obj = None
+                    if itm.product_id:
+                        p_obj = db.query(Product).filter(Product.id == itm.product_id).first()
+                    elif itm.barcode:
+                        p_obj = db.query(Product).filter(Product.barcode == itm.barcode).first()
+                    if p_obj:
+                        cost_found = float(p_obj.purchase_price or 0.0) + float(getattr(p_obj, 'transportation_cost', 0.0) or 0.0)
+                if cost_found is not None:
+                    returned_cogs += cost_found * itm.quantity
+
+    net_tax = max(0.0, total_tax - returned_tax)
+    total_cogs = max(0.0, gross_cogs - returned_cogs)
+    net_sales = max(0.0, total_grand - cash_refunds - net_tax)
     gross_profit = round(net_sales - total_cogs, 2)
     margin_percent = round((gross_profit / net_sales * 100), 1) if net_sales > 0 else 0.0
 
@@ -1094,7 +1139,7 @@ def get_mobile_reports(
     if rep_upper == "SALES":
         invoices = (
             db.query(Invoice)
-            .filter(Invoice.created_at >= s_utc, Invoice.created_at <= e_utc, Invoice.is_cancelled == False)
+            .filter(Invoice.created_at >= s_utc, Invoice.created_at <= e_utc, Invoice.is_cancelled == False, Invoice.is_held == False)
             .order_by(Invoice.created_at.desc())
             .all()
         )
@@ -1111,7 +1156,8 @@ def get_mobile_reports(
             ist_dt = inv.created_at + IST_OFFSET
             g = float(inv.subtotal or inv.grand_total)
             n = float(inv.grand_total)
-            d = float(inv.discount_amount or 0.0)
+            is_exch = getattr(inv, 'discount_type', None) == 'RETURN_EXCHANGE' or bool(inv.notes and 'Exchange for Return' in str(inv.notes))
+            d = 0.0 if is_exch else float(inv.discount_amount or 0.0)
             t = float(inv.tax_amount or 0.0)
             unique_dates.add(ist_dt.strftime("%Y-%m-%d"))
 

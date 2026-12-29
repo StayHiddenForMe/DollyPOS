@@ -91,7 +91,11 @@ def get_sales_report(
 
     total_sales = sum(i.grand_total for i in invoices)
     total_tax = sum(i.tax_amount for i in invoices)
-    total_discount = sum(i.discount_amount for i in invoices)
+    total_discount = sum(
+        0.0 if (getattr(i, 'discount_type', None) == 'RETURN_EXCHANGE' or (i.notes and 'Exchange for Return' in str(i.notes)))
+        else float(i.discount_amount or 0.0)
+        for i in invoices
+    )
     bill_count = len(invoices)
 
     total_cogs = 0.0
@@ -1371,7 +1375,11 @@ def export_pnl_excel(
     invoices = inv_q.all()
 
     gross_sales = sum(i.grand_total for i in invoices)
-    total_discounts = sum(i.discount_amount for i in invoices)
+    total_discounts = sum(
+        0.0 if (getattr(i, 'discount_type', None) == 'RETURN_EXCHANGE' or (i.notes and 'Exchange for Return' in str(i.notes)))
+        else float(i.discount_amount or 0.0)
+        for i in invoices
+    )
     total_tax = sum(i.tax_amount for i in invoices)
     bill_count = len(invoices)
 

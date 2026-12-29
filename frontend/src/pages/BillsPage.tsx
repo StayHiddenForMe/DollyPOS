@@ -609,11 +609,14 @@ export const BillsPage: React.FC = () => {
                       {/* Grand Total */}
                       <td className="py-3 px-3 text-right font-mono font-bold text-sm text-pink-600 dark:text-pink-400">
                         <div>{formatINR(inv.grand_total)}</div>
-                        {inv.discount_amount > 0 && (
-                          <div className="text-[10px] text-emerald-600 dark:text-emerald-400 font-semibold">
-                            Disc: -{formatINR(inv.discount_amount)}
-                          </div>
-                        )}
+                        {inv.discount_amount > 0 && (() => {
+                          const isExch = inv.discount_type === 'RETURN_EXCHANGE' || (inv.notes && String(inv.notes).includes('Exchange for Return'));
+                          return (
+                            <div className={`text-[10px] font-semibold ${isExch ? 'text-purple-600 dark:text-purple-400' : 'text-emerald-600 dark:text-emerald-400'}`}>
+                              {isExch ? 'Exch Cr' : 'Disc'}: -{formatINR(inv.discount_amount)}
+                            </div>
+                          );
+                        })()}
                       </td>
 
                       {/* Payment Mode with 1-Click Switcher */}

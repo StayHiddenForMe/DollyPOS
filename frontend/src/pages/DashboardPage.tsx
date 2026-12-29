@@ -1,34 +1,30 @@
 import { CustomDateRangePicker } from '../components/common/CustomDateRangePicker';
-import React, { useState, useEffect, useRef } from 'react';
+import { DashboardTimelineChart } from '../components/dashboard/DashboardTimelineChart';
+import React, { useState, useEffect } from 'react';
 import { useAuthStore } from '../store/authStore';
 import { useSettingStore } from '../store/settingStore';
 import api from '../utils/api';
-import { 
-  TrendingUp, 
-  ShoppingBag, 
-  Users, 
-  AlertTriangle, 
-  Sparkles, 
-  ArrowUpRight, 
+import {
+  TrendingUp,
+  ShoppingBag,
+  ArrowUpRight,
   ArrowDownRight,
-  Clock, 
-  Zap, 
-  Package, 
-  Layers, 
-  Banknote, 
-  QrCode, 
-  CreditCard, 
-  RotateCw, 
-  LineChart, 
-  BarChart3, 
-  Activity, 
-  Compass, 
-  HelpCircle,
-  Calendar,
-  CheckCircle2,
-  PieChart
+  Clock,
+  Zap,
+  Package,
+  RotateCw,
+  Activity,
+  PieChart,
 } from 'lucide-react';
 import { formatINR, formatCompactINR } from '../utils/formatters';
+
+const VELOCITY_TONE_CLASSES: Record<string, string> = {
+  emerald: 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300',
+  sky: 'bg-sky-50 dark:bg-sky-950/60 text-sky-700 dark:text-sky-300',
+  amber: 'bg-amber-50 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300',
+  rose: 'bg-rose-50 dark:bg-rose-950/60 text-rose-700 dark:text-rose-300',
+  slate: 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300',
+};
 
 export const DashboardPage: React.FC = () => {
   const { user, isOwner } = useAuthStore();
@@ -40,11 +36,6 @@ export const DashboardPage: React.FC = () => {
   const [customStartDate, setCustomStartDate] = useState<string>('');
   const [customEndDate, setCustomEndDate] = useState<string>('');
   const [chartMode, setChartMode] = useState<'TIMELINE' | '12M'>('TIMELINE');
-  const [smoothCurve, setSmoothCurve] = useState<boolean>(true);
-  const [hoveredPoint, setHoveredPoint] = useState<any>(null);
-  const [hoverPos, setHoverPos] = useState<{ x: number; y: number } | null>(null);
-
-  const svgRef = useRef<SVGSVGElement>(null);
 
   useEffect(() => {
     if (selectedRange !== 'CUSTOM') {
@@ -74,7 +65,7 @@ export const DashboardPage: React.FC = () => {
           '1M': 30,
           '6M': 180,
           '1Y': 365,
-          '5Y': 1825
+          '5Y': 1825,
         };
         const d = daysMap[rangeKey] || 30;
         url += `?days=${d}`;
@@ -91,92 +82,22 @@ export const DashboardPage: React.FC = () => {
 
   const charts = metrics?.charts;
   const dailyTimeline = charts?.daily_timeline || [];
+  const previousTimeline = charts?.previous_timeline || [];
   const monthlyGrowth = charts?.monthly_growth || [];
   const financialRatios = charts?.financial_ratios;
   const cashFlow = charts?.cash_flow_summary;
+  const velocityToneClass = VELOCITY_TONE_CLASSES[financialRatios?.velocity_tone || 'slate'] || VELOCITY_TONE_CLASSES.slate;
 
-  // Chart Rendering Variables - High-res coordinate space for full width
-  const chartWidth = 1000;
-  const chartHeight = 200;
-  const maxRevenue = Math.max(1, ...dailyTimeline.map((d: any) => d.revenue));
-
-  // Compute Raw SVG Points for Timeline Curve
-  const rawChartPoints = dailyTimeline.map((d: any, idx: number) => {
-    const x = (idx / Math.max(1, dailyTimeline.length - 1)) * chartWidth;
-    const y = chartHeight - (d.revenue / maxRevenue) * (chartHeight - 40) - 20;
-    return { ...d, x, y, rawY: y };
-  });
-
-  // Apply smooth Gaussian-weighted rolling average when smoothCurve is enabled (especially 1Y / 5Y)
-  const chartPoints = rawChartPoints.map((pt: any, idx: number, arr: any[]) => {
-    if (!smoothCurve || arr.length <= 15) return pt;
-    const prev = arr[Math.max(0, idx - 1)].rawY;
-    const curr = pt.rawY;
-    const next = arr[Math.min(arr.length - 1, idx + 1)].rawY;
-    const smoothedY = (prev + curr * 2 + next) / 4;
-    return { ...pt, y: smoothedY };
-  });
-
-  // Monotone Cubic Bézier Spline Curve Generator
-  const getSmoothSvgPath = (pts: { x: number; y: number }[]): string => {
-    if (pts.length === 0) return '';
-    if (pts.length === 1) return `M ${pts[0].x.toFixed(2)},${pts[0].y.toFixed(2)}`;
-    if (pts.length === 2) return `M ${pts[0].x.toFixed(2)},${pts[0].y.toFixed(2)} L ${pts[1].x.toFixed(2)},${pts[1].y.toFixed(2)}`;
-
-    let d = `M ${pts[0].x.toFixed(2)},${pts[0].y.toFixed(2)}`;
-    for (let i = 0; i < pts.length - 1; i++) {
-      const p0 = pts[i === 0 ? 0 : i - 1];
-      const p1 = pts[i];
-      const p2 = pts[i + 1];
-      const p3 = pts[i + 2] || p2;
-
-      const tension = 0.2;
-      const cp1x = p1.x + (p2.x - p0.x) * tension;
-      const cp1y = p1.y + (p2.y - p0.y) * tension;
-      const cp2x = p2.x - (p3.x - p1.x) * tension;
-      const cp2y = p2.y - (p3.y - p1.y) * tension;
-
-      d += ` C ${cp1x.toFixed(2)},${cp1y.toFixed(2)} ${cp2x.toFixed(2)},${cp2y.toFixed(2)} ${p2.x.toFixed(2)},${p2.y.toFixed(2)}`;
-    }
-    return d;
-  };
-
-  const smoothLinePath = getSmoothSvgPath(chartPoints);
-  const areaPolygonString = `${smoothLinePath} L ${chartWidth},${chartHeight} L 0,${chartHeight} Z`;
-
-  const handleSvgMouseMove = (e: React.MouseEvent<SVGSVGElement>) => {
-    if (!svgRef.current) return;
-    const rect = svgRef.current.getBoundingClientRect();
-    const mouseX = e.clientX - rect.left;
-    const relativeX = (mouseX / rect.width) * chartWidth;
-
-    const dataset = chartPoints;
-    if (dataset.length === 0) return;
-
-    // Find closest point
-    let closest = dataset[0];
-    let minDiff = Math.abs(dataset[0].x - relativeX);
-    for (const pt of dataset) {
-      const diff = Math.abs(pt.x - relativeX);
-      if (diff < minDiff) {
-        minDiff = diff;
-        closest = pt;
-      }
-    }
-
-    setHoveredPoint(closest);
-    setHoverPos({ x: (closest.x / chartWidth) * rect.width, y: (closest.y / chartHeight) * rect.height });
-  };
-
-  const handleSvgMouseLeave = () => {
-    setHoveredPoint(null);
-    setHoverPos(null);
+  const formatDelta = (pct: number | null | undefined) => {
+    if (pct === null || pct === undefined) return null;
+    if (Math.abs(pct) > 999) return `${pct > 0 ? '>' : '<-'}999%`;
+    return `${pct > 0 ? '+' : ''}${pct}%`;
   };
 
   return (
     <div className="h-full flex flex-col p-4 bg-slate-100 dark:bg-slate-950 overflow-y-auto space-y-4 select-none">
       {/* Top Welcome Banner */}
-      <div className="flex items-center justify-between">
+      <div className="flex items-center justify-between flex-wrap gap-2">
         <div>
           <h1 className="text-xl font-bold text-slate-800 dark:text-white flex items-center gap-2">
             <span>Welcome back, {user?.full_name?.replace(/\s*\([^)]*\)/g, '').trim() || user?.full_name || 'Somesh'}</span>
@@ -185,7 +106,7 @@ export const DashboardPage: React.FC = () => {
             </span>
           </h1>
           <p className="text-xs text-slate-500 dark:text-slate-400">
-            {settings?.shop_name || 'Dolly Toys & Kids Wear'} • Live Retail Pulse, Stock Velocity & Growth Cockpit
+            {settings?.shop_name || 'Dolly Toys & Kids Wear'} • Live Retail Pulse, Stock Velocity &amp; Growth Cockpit
           </p>
         </div>
 
@@ -209,7 +130,7 @@ export const DashboardPage: React.FC = () => {
       {/* 17 Feb Shop Anniversary Celebration Hero Card */}
       {(() => {
         const today = new Date();
-        const isFeb17 = (today.getMonth() === 1 && today.getDate() === 17);
+        const isFeb17 = today.getMonth() === 1 && today.getDate() === 17;
         const yearsPassed = Math.max(0, today.getFullYear() - 2002);
         if (!isFeb17) return null;
         return (
@@ -243,6 +164,7 @@ export const DashboardPage: React.FC = () => {
       {/* Main KPI Row */}
       {metrics && (
         <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3">
+          {/* Today's Sales */}
           <div className="bg-white dark:bg-slate-900 p-4 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-xs relative overflow-hidden min-w-0 flex flex-col justify-between">
             <div className="flex items-center justify-between gap-2">
               <span className="text-xs font-bold text-slate-400 uppercase tracking-wider truncate">Today's Sales</span>
@@ -257,20 +179,41 @@ export const DashboardPage: React.FC = () => {
               >
                 {formatCompactINR(metrics.today_sales)}
               </span>
-              <span className="text-xs font-bold text-pink-600 whitespace-nowrap shrink-0">
-                {metrics.today_bills_count} bills
+              <span className="flex items-center gap-1.5 whitespace-nowrap shrink-0">
+                <span className="text-xs font-bold text-pink-600">{metrics.today_bills_count} bills</span>
+                {metrics.today_vs_yesterday_percent !== null && metrics.today_vs_yesterday_percent !== undefined && (
+                  <span
+                    title={`Yesterday: ${formatINR(metrics.yesterday_sales)} (${metrics.yesterday_bills_count} bills)`}
+                    className={`text-[10px] font-bold font-mono px-1.5 py-0.5 rounded flex items-center ${
+                      metrics.today_vs_yesterday_percent >= 0
+                        ? 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300'
+                        : 'bg-rose-50 dark:bg-rose-950/60 text-rose-700 dark:text-rose-300'
+                    }`}
+                  >
+                    {metrics.today_vs_yesterday_percent >= 0 ? (
+                      <ArrowUpRight className="w-3 h-3" />
+                    ) : (
+                      <ArrowDownRight className="w-3 h-3" />
+                    )}
+                    {formatDelta(metrics.today_vs_yesterday_percent)}
+                  </span>
+                )}
               </span>
             </div>
             <div className="mt-2 pt-2 border-t border-slate-100 dark:border-slate-800 flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 text-[11px] text-slate-500">
               <span className="whitespace-nowrap">
-                Avg Ticket: <strong title={formatINR(metrics.avg_bill_value)} className="text-slate-800 dark:text-slate-200 font-mono">{formatCompactINR(metrics.avg_bill_value)}</strong>
+                Avg Ticket:{' '}
+                <strong title={formatINR(metrics.avg_bill_value)} className="text-slate-800 dark:text-slate-200 font-mono">
+                  {formatCompactINR(metrics.avg_bill_value)}
+                </strong>
               </span>
-              <span title={formatINR(metrics.today_gross_profit)} className="text-emerald-600 font-bold font-mono whitespace-nowrap">
+              <span title={`Net GP after restocked returns & GST: ${formatINR(metrics.today_gross_profit)}`} className="text-emerald-600 font-bold font-mono whitespace-nowrap">
                 GP: {formatCompactINR(metrics.today_gross_profit)}
               </span>
             </div>
           </div>
 
+          {/* Monthly Revenue — Real Apples-to-Apples MoM */}
           <div className="bg-white dark:bg-slate-900 p-4 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-xs min-w-0 flex flex-col justify-between">
             <div className="flex items-center justify-between gap-2">
               <span className="text-xs font-bold text-slate-400 uppercase tracking-wider truncate">Monthly Revenue</span>
@@ -280,23 +223,50 @@ export const DashboardPage: React.FC = () => {
             </div>
             <div className="mt-2 flex flex-wrap items-baseline justify-between gap-x-2 gap-y-1">
               <span
-                title={formatINR(metrics.month_sales)}
+                title={`Gross: ${formatINR(metrics.month_sales)} | Net (after refunds): ${formatINR(metrics.month_net_sales ?? metrics.month_sales)} | ${metrics.month_bills_count ?? 0} bills`}
                 className="text-xl 2xl:text-2xl font-black text-slate-900 dark:text-white font-mono whitespace-nowrap shrink-0"
               >
                 {formatCompactINR(metrics.month_sales)}
               </span>
-              <span className="text-xs font-bold text-emerald-600 flex items-center gap-0.5 whitespace-nowrap shrink-0">
-                <ArrowUpRight className="w-3.5 h-3.5" /> +12.4% MoM
-              </span>
+              {metrics.mom_growth_percent !== null && metrics.mom_growth_percent !== undefined ? (
+                <span
+                  title={`Actual MoM (${metrics.mom_comparison_label}): ${formatINR(metrics.prev_month_mtd_sales)} → ${formatINR(metrics.month_sales)} (${metrics.mom_growth_percent > 0 ? '+' : ''}${metrics.mom_growth_percent}%)`}
+                  className={`text-xs font-bold flex items-center gap-0.5 whitespace-nowrap shrink-0 font-mono ${
+                    metrics.mom_growth_percent >= 0 ? 'text-emerald-600' : 'text-rose-600'
+                  }`}
+                >
+                  {metrics.mom_growth_percent >= 0 ? (
+                    <ArrowUpRight className="w-3.5 h-3.5" />
+                  ) : (
+                    <ArrowDownRight className="w-3.5 h-3.5" />
+                  )}
+                  {formatDelta(metrics.mom_growth_percent)} MoM
+                </span>
+              ) : (
+                <span className="text-[11px] font-bold text-slate-400 whitespace-nowrap shrink-0">
+                  No prior MoM
+                </span>
+              )}
             </div>
             <div className="mt-2 pt-2 border-t border-slate-100 dark:border-slate-800 flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 text-[11px] text-slate-500">
               <span className="whitespace-nowrap">
-                Mo Exp: <strong title={formatINR(metrics.month_expenses)} className="text-rose-600 font-mono">{formatCompactINR(metrics.month_expenses)}</strong>
+                Mo Exp:{' '}
+                <strong title={formatINR(metrics.month_expenses)} className="text-rose-600 font-mono">
+                  {formatCompactINR(metrics.month_expenses)}
+                </strong>
               </span>
-              <span className="text-slate-400 whitespace-nowrap">Current Month</span>
+              <span
+                title={metrics.prev_month_mtd_sales > 0 ? `Prior period ${metrics.mom_comparison_label}: ${formatINR(metrics.prev_month_mtd_sales)} (${metrics.prev_month_mtd_bills} bills)` : 'Current Month'}
+                className="text-slate-400 whitespace-nowrap font-mono text-[10px]"
+              >
+                {metrics.prev_month_mtd_sales > 0
+                  ? `${metrics.mom_comparison_label}: ${formatCompactINR(metrics.prev_month_mtd_sales)}`
+                  : `${metrics.month_bills_count ?? 0} bills`}
+              </span>
             </div>
           </div>
 
+          {/* Today's Net Profit */}
           <div className="bg-white dark:bg-slate-900 p-4 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-xs min-w-0 flex flex-col justify-between">
             <div className="flex items-center justify-between gap-2">
               <span className="text-xs font-bold text-slate-400 uppercase tracking-wider truncate">Today's Net Profit</span>
@@ -307,24 +277,45 @@ export const DashboardPage: React.FC = () => {
             <div className="mt-2 flex flex-wrap items-baseline justify-between gap-x-2 gap-y-1">
               <span
                 title={formatINR(metrics.today_net_profit)}
-                className={`text-xl 2xl:text-2xl font-black font-mono whitespace-nowrap shrink-0 ${metrics.today_net_profit >= 0 ? 'text-emerald-600' : 'text-rose-600'}`}
+                className={`text-xl 2xl:text-2xl font-black font-mono whitespace-nowrap shrink-0 ${
+                  metrics.today_net_profit >= 0 ? 'text-emerald-600' : 'text-rose-600'
+                }`}
               >
                 {formatCompactINR(metrics.today_net_profit)}
               </span>
-              <span className="text-[10px] font-bold px-2 py-0.5 rounded-md bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 whitespace-nowrap shrink-0">
-                After COGS &amp; Exp
+              <span
+                className={`text-[10px] font-bold font-mono px-2 py-0.5 rounded-md whitespace-nowrap shrink-0 ${
+                  metrics.today_net_profit >= 0
+                    ? 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300'
+                    : 'bg-rose-50 dark:bg-rose-950/60 text-rose-700 dark:text-rose-300'
+                }`}
+              >
+                {metrics.today_net_sales > 0
+                  ? `${metrics.today_net_profit_margin_percent}% margin`
+                  : 'After COGS & Exp'}
               </span>
             </div>
             <div className="mt-2 pt-2 border-t border-slate-100 dark:border-slate-800 flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 text-[11px] text-slate-500">
               <span className="whitespace-nowrap">
-                Exp: <strong title={formatINR(metrics.today_expenses)} className="text-rose-500 font-mono">{formatCompactINR(metrics.today_expenses)}</strong>
+                Exp:{' '}
+                <strong title={formatINR(metrics.today_expenses)} className="text-rose-500 font-mono">
+                  {formatCompactINR(metrics.today_expenses)}
+                </strong>
               </span>
               <span className="whitespace-nowrap">
-                Cash: <strong title={formatINR(metrics.today_cash)} className="font-mono text-slate-800 dark:text-slate-200">{formatCompactINR(metrics.today_cash)}</strong>
+                Cash:{' '}
+                <strong title={`Cash: ${formatINR(metrics.today_cash)} | UPI: ${formatINR(metrics.today_upi)}`} className="font-mono text-slate-800 dark:text-slate-200">
+                  {formatCompactINR(metrics.today_cash)}
+                </strong>
+                {' '}• UPI:{' '}
+                <strong className="font-mono text-slate-800 dark:text-slate-200">
+                  {formatCompactINR(metrics.today_upi)}
+                </strong>
               </span>
             </div>
           </div>
 
+          {/* Inventory Valuation */}
           <div className="bg-white dark:bg-slate-900 p-4 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-xs min-w-0 flex flex-col justify-between">
             <div className="flex items-center justify-between gap-2">
               <span className="text-xs font-bold text-slate-400 uppercase tracking-wider truncate">Inventory Valuation</span>
@@ -351,28 +342,30 @@ export const DashboardPage: React.FC = () => {
         </div>
       )}
 
-      {/* Interactive Stock-Market Style Chart & Projections */}
+      {/* Interactive Chart Card */}
       <div className="bg-white dark:bg-slate-900 rounded-3xl border border-slate-200 dark:border-slate-800 p-5 shadow-xs space-y-4">
         {/* Controls & Mode Selector */}
-        <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-3">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 dark:border-slate-800 pb-3">
           <div className="flex items-center space-x-2">
             <div className="p-2 bg-gradient-to-tr from-pink-500 to-rose-600 rounded-xl text-white shadow-md shadow-pink-500/20">
               <Activity className="w-4 h-4" />
             </div>
             <div>
-              <h2 className="font-bold text-sm text-slate-900 dark:text-white flex items-center gap-2">
-                <span>Revenue & Net Profit Velocity</span>
-                <span className="text-[11px] font-mono px-2 py-0.5 rounded-full bg-emerald-50 dark:bg-emerald-950/60 text-emerald-600 font-bold">
-                  {financialRatios?.velocity_rating || 'Bullish Growth 🚀'}
-                </span>
+              <h2 className="font-bold text-sm text-slate-900 dark:text-white flex flex-wrap items-center gap-2">
+                <span>Revenue &amp; Net Profit Velocity</span>
+                {financialRatios?.velocity_rating && (
+                  <span className={`text-[11px] font-mono px-2 py-0.5 rounded-full font-bold ${velocityToneClass}`}>
+                    {financialRatios.velocity_rating}
+                  </span>
+                )}
               </h2>
               <p className="text-[11px] text-slate-400">
-                Hover over the chart to inspect daily Revenue, COGS, Expenses & Net In-Hand Profit.
+                Toggle Revenue, Gross Profit, Net Profit &amp; Expenses — hover for breakdown, click any point to inspect bills.
               </p>
             </div>
           </div>
 
-          <div className="flex items-center space-x-3">
+          <div className="flex flex-wrap items-center gap-2">
             {/* Range Selector */}
             {chartMode === 'TIMELINE' && (
               <div className="flex items-center space-x-2 flex-wrap">
@@ -382,7 +375,7 @@ export const DashboardPage: React.FC = () => {
                     { id: '6M', label: '6M' },
                     { id: '1Y', label: '1Y' },
                     { id: '5Y', label: '5Y' },
-                    { id: 'CUSTOM', label: '📅 Custom' }
+                    { id: 'CUSTOM', label: '📅 Custom' },
                   ].map((item) => (
                     <button
                       key={item.id}
@@ -433,26 +426,11 @@ export const DashboardPage: React.FC = () => {
               </div>
             )}
 
-            {/* Smooth Curve Toggle */}
-            {chartMode === 'TIMELINE' && (
-              <button
-                onClick={() => setSmoothCurve(!smoothCurve)}
-                title="Toggle silky smooth trend curve vs raw points"
-                className={`px-2.5 py-1 rounded-xl text-xs font-bold transition-all border ${
-                  smoothCurve
-                    ? 'bg-pink-50 dark:bg-pink-950/60 border-pink-300 dark:border-pink-800 text-pink-600 shadow-xs'
-                    : 'bg-white dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-500 hover:text-slate-900 dark:hover:text-white'
-                }`}
-              >
-                {smoothCurve ? '🌊 Smooth Trend' : '⚡ Exact Line'}
-              </button>
-            )}
-
             {/* View Mode Switcher */}
             <div className="flex items-center space-x-1 bg-slate-100 dark:bg-slate-800 p-1 rounded-xl text-xs font-bold">
               {[
                 { id: 'TIMELINE', label: '📈 Timeline Curve' },
-                { id: '12M', label: '📊 12-Month Macro' }
+                { id: '12M', label: '📊 12-Month Macro' },
               ].map((tab) => (
                 <button
                   key={tab.id}
@@ -470,139 +448,19 @@ export const DashboardPage: React.FC = () => {
           </div>
         </div>
 
-        {/* TIMELINE VIEW WITH INTERACTIVE HOVER */}
+        {/* UPGRADED TIMELINE VIEW */}
         {chartMode === 'TIMELINE' && (
-          <div className="relative">
-            {/* Live Hover HUD / Tooltip (Flicker-Free with pointer-events-none and smart side-docking) */}
-            {hoveredPoint && (
-              <div 
-                className={`absolute top-2 z-20 pointer-events-none select-none bg-slate-900/95 backdrop-blur-md text-white p-3 rounded-2xl border border-slate-700 shadow-2xl space-y-1.5 text-xs font-mono transition-all duration-75 ${
-                  hoveredPoint.x < chartWidth / 2 ? 'right-2' : 'left-2'
-                }`}
-              >
-                <div className="flex items-center justify-between border-b border-slate-700 pb-1 gap-4">
-                  <span className="font-bold text-pink-400">{hoveredPoint.full_date || hoveredPoint.label}</span>
-                  <span className="text-[10px] text-slate-400">{hoveredPoint.bills_count} bills</span>
-                </div>
-                <div className="grid grid-cols-2 gap-x-4 gap-y-1 text-[11px]">
-                  <div>
-                    <span className="text-slate-400">Revenue:</span>{' '}
-                    <strong className="text-white font-bold">{formatINR(hoveredPoint.revenue)}</strong>
-                  </div>
-                  <div>
-                    <span className="text-slate-400">COGS (Cost):</span>{' '}
-                    <strong className="text-slate-300 font-bold">{formatINR(hoveredPoint.cogs)}</strong>
-                  </div>
-                  <div>
-                    <span className="text-slate-400">Gross Profit:</span>{' '}
-                    <strong className="text-emerald-400 font-bold">{formatINR(hoveredPoint.gross_profit)}</strong>
-                  </div>
-                  <div>
-                    <span className="text-slate-400">Expenses:</span>{' '}
-                    <strong className="text-rose-400 font-bold">{formatINR(hoveredPoint.expenses)}</strong>
-                  </div>
-                </div>
-                <div className="pt-1 border-t border-slate-700 flex items-center justify-between">
-                  <span className="text-slate-400">🟢 Realized Net Profit:</span>
-                  <strong className="text-emerald-400 text-sm font-black">{formatINR(hoveredPoint.net_profit)}</strong>
-                </div>
-                <div className="text-[10px] text-slate-400 flex items-center justify-between pt-0.5">
-                  <span>Cash: {formatINR(hoveredPoint.cash)}</span>
-                  <span>UPI: {formatINR(hoveredPoint.upi)}</span>
-                  <span>Khata: {formatINR(hoveredPoint.credit)}</span>
-                </div>
-              </div>
-            )}
-
-            {/* SVG Chart */}
-            <div className="h-56 w-full relative">
-              <svg
-                ref={svgRef}
-                viewBox={`0 0 ${chartWidth} ${chartHeight}`}
-                preserveAspectRatio="none"
-                className="w-full h-full cursor-crosshair block"
-                onMouseMove={handleSvgMouseMove}
-                onMouseLeave={handleSvgMouseLeave}
-              >
-                <defs>
-                  <linearGradient id="areaGradient" x1="0" y1="0" x2="0" y2="1">
-                    <stop offset="0%" stopColor="#EC4899" stopOpacity="0.35" />
-                    <stop offset="100%" stopColor="#EC4899" stopOpacity="0.0" />
-                  </linearGradient>
-                </defs>
-
-                {/* Horizontal Grid lines */}
-                {[0.25, 0.5, 0.75, 1.0].map((ratio) => {
-                  const y = chartHeight - ratio * (chartHeight - 40) - 20;
-                  return (
-                    <g key={ratio}>
-                      <line x1="0" y1={y} x2={chartWidth} y2={y} stroke="currentColor" className="text-slate-200 dark:text-slate-800" strokeDasharray="3 3" />
-                      <text x={chartWidth - 5} y={y - 3} textAnchor="end" className="text-[9px] font-mono fill-slate-400">
-                        {formatINR(maxRevenue * ratio)}
-                      </text>
-                    </g>
-                  );
-                })}
-
-                {/* Area Fill */}
-                <path d={areaPolygonString} fill="url(#areaGradient)" />
-
-                {/* Line Curve (Monotone Cubic Bézier Spline) */}
-                <path
-                  d={smoothLinePath}
-                  fill="none"
-                  stroke="#EC4899"
-                  strokeWidth="2.5"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                />
-
-                {/* Data Points (Only displayed for 31 days or less to maintain ultra-clean line chart visuals on 1Y/5Y) */}
-                {chartPoints.length <= 31 && chartPoints.map((p: any, idx: number) => (
-                  <circle
-                    key={idx}
-                    cx={p.x}
-                    cy={p.y}
-                    r={hoveredPoint?.date === p.date ? 6 : 3}
-                    className={`transition-all ${hoveredPoint?.date === p.date ? 'fill-pink-500 stroke-white stroke-2' : 'fill-pink-600'}`}
-                  />
-                ))}
-
-                {/* Active Hover Point Circle (Always displayed on hover for 6M, 1Y, 5Y, and Custom) */}
-                {hoveredPoint && chartPoints.length > 31 && (
-                  <circle
-                    cx={hoveredPoint.x}
-                    cy={hoveredPoint.y}
-                    r={5}
-                    className="fill-pink-500 stroke-white stroke-2"
-                  />
-                )}
-
-                {/* Hover Vertical Guide Line */}
-                {hoveredPoint && (
-                  <line
-                    x1={hoveredPoint.x}
-                    y1={0}
-                    x2={hoveredPoint.x}
-                    y2={chartHeight}
-                    stroke="#EC4899"
-                    strokeWidth="1.5"
-                    strokeDasharray="2 2"
-                  />
-                )}
-              </svg>
-            </div>
-
-            {/* Date axis labels */}
-            <div className="flex items-center justify-between text-[10px] font-mono text-slate-400 mt-2">
-              <span>{dailyTimeline[0]?.label}</span>
-              <span>{dailyTimeline[Math.floor(dailyTimeline.length / 2)]?.label}</span>
-              <span>{dailyTimeline[dailyTimeline.length - 1]?.label}</span>
-            </div>
-          </div>
+          <DashboardTimelineChart
+            timeline={dailyTimeline}
+            previousTimeline={previousTimeline}
+            periodComparison={charts?.period_comparison}
+            timelineStats={charts?.timeline_stats}
+            futureProjections={charts?.future_projections}
+            granularity={charts?.granularity || 'DAILY'}
+          />
         )}
 
-        {/* 12-MONTH MACRO VIEW (Strictly 12 boxes / 1 Year) */}
+        {/* 12-MONTH MACRO VIEW (Kept unchanged as requested) */}
         {chartMode === '12M' && (
           <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 gap-2.5">
             {monthlyGrowth.slice(0, 12).map((m: any, idx: number) => (
@@ -626,10 +484,10 @@ export const DashboardPage: React.FC = () => {
         )}
       </div>
 
-      {/* Cash Flow & Business Liquidity Strip */}
+      {/* Cash Flow, Liquidity & Financial Ratios Strip (Real Unused Backend Metrics Surfaced!) */}
       {cashFlow && (
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-          <div className="bg-white dark:bg-slate-900 p-4 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-xs space-y-1 min-w-0">
+        <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-3">
+          <div className="bg-white dark:bg-slate-900 p-4 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-xs space-y-1.5 min-w-0">
             <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block truncate">Total Inflow (Cash + UPI)</span>
             <div
               title={formatINR(cashFlow.total_cash_inflow + cashFlow.total_upi_inflow)}
@@ -637,13 +495,40 @@ export const DashboardPage: React.FC = () => {
             >
               {formatCompactINR(cashFlow.total_cash_inflow + cashFlow.total_upi_inflow)}
             </div>
-            <div className="text-[10px] text-slate-400 flex flex-wrap items-center justify-between gap-2 pt-1 border-t">
-              <span title={formatINR(cashFlow.total_cash_inflow)} className="whitespace-nowrap">Cash: {formatCompactINR(cashFlow.total_cash_inflow)}</span>
-              <span title={formatINR(cashFlow.total_upi_inflow)} className="whitespace-nowrap">UPI: {formatCompactINR(cashFlow.total_upi_inflow)}</span>
-            </div>
+            {(() => {
+              const totalPay =
+                (cashFlow.total_cash_inflow || 0) +
+                (cashFlow.total_upi_inflow || 0) +
+                (cashFlow.total_credit_incurred || 0);
+              const cPct = totalPay > 0 ? ((cashFlow.total_cash_inflow || 0) / totalPay) * 100 : 0;
+              const uPct = totalPay > 0 ? ((cashFlow.total_upi_inflow || 0) / totalPay) * 100 : 0;
+              const kPct = totalPay > 0 ? ((cashFlow.total_credit_incurred || 0) / totalPay) * 100 : 0;
+              return (
+                <>
+                  <div className="h-1.5 w-full rounded-full overflow-hidden flex bg-slate-100 dark:bg-slate-800">
+                    {cPct > 0 && <div style={{ width: `${cPct}%` }} className="bg-emerald-500" title={`Cash ${cPct.toFixed(0)}%`} />}
+                    {uPct > 0 && <div style={{ width: `${uPct}%` }} className="bg-sky-500" title={`UPI ${uPct.toFixed(0)}%`} />}
+                    {kPct > 0 && <div style={{ width: `${kPct}%` }} className="bg-amber-500" title={`Khata ${kPct.toFixed(0)}%`} />}
+                  </div>
+                  <div className="text-[10px] text-slate-400 flex flex-wrap items-center justify-between gap-2">
+                    <span title={formatINR(cashFlow.total_cash_inflow)} className="whitespace-nowrap">
+                      Cash: <strong className="text-emerald-600">{formatCompactINR(cashFlow.total_cash_inflow)}</strong>
+                    </span>
+                    <span title={formatINR(cashFlow.total_upi_inflow)} className="whitespace-nowrap">
+                      UPI: <strong className="text-sky-600">{formatCompactINR(cashFlow.total_upi_inflow)}</strong>
+                    </span>
+                    {(cashFlow.total_credit_incurred || 0) > 0 && (
+                      <span title={formatINR(cashFlow.total_credit_incurred)} className="whitespace-nowrap">
+                        Khata: <strong className="text-amber-600">{formatCompactINR(cashFlow.total_credit_incurred)}</strong>
+                      </span>
+                    )}
+                  </div>
+                </>
+              );
+            })()}
           </div>
 
-          <div className="bg-white dark:bg-slate-900 p-4 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-xs space-y-1 min-w-0">
+          <div className="bg-white dark:bg-slate-900 p-4 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-xs space-y-1 min-w-0 flex flex-col justify-between">
             <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block truncate">Total Outflow (Shop Expenses)</span>
             <div
               title={formatINR(cashFlow.total_expenses_outflow)}
@@ -651,42 +536,70 @@ export const DashboardPage: React.FC = () => {
             >
               {formatCompactINR(cashFlow.total_expenses_outflow)}
             </div>
-            <div className="text-[10px] text-slate-400 pt-1 border-t truncate">
+            <div className="text-[10px] text-slate-400 pt-1 border-t border-slate-100 dark:border-slate-800 truncate">
               Rent, Staff Salaries, Tea/Snacks, Electricity
             </div>
           </div>
 
-          <div className="bg-white dark:bg-slate-900 p-4 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-xs space-y-1 min-w-0">
+          <div className="bg-white dark:bg-slate-900 p-4 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-xs space-y-1 min-w-0 flex flex-col justify-between">
             <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block truncate">Net Liquidity Generated</span>
             <div
               title={formatINR(cashFlow.net_cash_flow)}
-              className={`text-xl font-black font-mono whitespace-nowrap ${cashFlow.net_cash_flow >= 0 ? 'text-slate-900 dark:text-white' : 'text-rose-600'}`}
+              className={`text-xl font-black font-mono whitespace-nowrap ${
+                cashFlow.net_cash_flow >= 0 ? 'text-slate-900 dark:text-white' : 'text-rose-600'
+              }`}
             >
               {formatCompactINR(cashFlow.net_cash_flow)}
             </div>
-            <div className="text-[10px] text-emerald-600 font-bold pt-1 border-t truncate">
-              ✓ Ready for Reinvestment &amp; Procurement
+            <div className={`text-[10px] font-bold pt-1 border-t border-slate-100 dark:border-slate-800 truncate ${cashFlow.net_cash_flow >= 0 ? 'text-emerald-600' : 'text-rose-500'}`}>
+              {cashFlow.net_cash_flow >= 0 ? 'Positive Cash Flow in Period' : 'Outflow Exceeded Inflow'}
             </div>
           </div>
+
+          {/* Period Financial Ratios (Previously computed by backend but hidden!) */}
+          {financialRatios && (
+            <div className="bg-white dark:bg-slate-900 p-4 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-xs space-y-1.5 min-w-0 flex flex-col justify-between">
+              <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block truncate">Period Margins &amp; Cost Ratio</span>
+              <div className="grid grid-cols-3 gap-1.5 font-mono text-center pt-0.5">
+                <div className="p-1.5 rounded-xl bg-teal-50/70 dark:bg-teal-950/30">
+                  <div className="text-sm font-black text-teal-600 dark:text-teal-400">{financialRatios.gross_margin_percent}%</div>
+                  <div className="text-[9px] text-slate-500 font-sans">Gross</div>
+                </div>
+                <div className={`p-1.5 rounded-xl ${financialRatios.net_profit_margin_percent >= 0 ? 'bg-emerald-50/70 dark:bg-emerald-950/30' : 'bg-rose-50/70 dark:bg-rose-950/30'}`}>
+                  <div className={`text-sm font-black ${financialRatios.net_profit_margin_percent >= 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600'}`}>
+                    {financialRatios.net_profit_margin_percent}%
+                  </div>
+                  <div className="text-[9px] text-slate-500 font-sans">Net</div>
+                </div>
+                <div className="p-1.5 rounded-xl bg-amber-50/70 dark:bg-amber-950/30">
+                  <div className="text-sm font-black text-amber-600 dark:text-amber-400">{financialRatios.operating_expense_ratio}%</div>
+                  <div className="text-[9px] text-slate-500 font-sans">Expense</div>
+                </div>
+              </div>
+              <div className="text-[10px] text-slate-400 pt-1 border-t border-slate-100 dark:border-slate-800 truncate">
+                Exact ratio of Net Revenue in selected range
+              </div>
+            </div>
+          )}
         </div>
       )}
 
-      {/* RETAIL EXPANSION PILLARS: UPT Basket Multiplier & 50/30 Margin Balancing Rule */}
-      <div className="grid grid-cols-2 gap-4">
+      {/* RETAIL EXPANSION PILLARS: Responsive grid-cols-1 xl:grid-cols-2 */}
+      <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
         {/* PILLAR 1: Average Basket Size & Cross-Sell Multiplier (UPT) */}
         {charts?.basket_metrics && (
           <div className="bg-white dark:bg-slate-900 rounded-3xl border border-slate-200 dark:border-slate-800 p-5 shadow-xs space-y-3">
-            <div className="flex items-center justify-between border-b pb-2">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 dark:border-slate-800 pb-2">
               <div className="flex items-center space-x-2">
                 <div className="p-2 bg-gradient-to-tr from-emerald-500 to-teal-600 rounded-xl text-white shadow-md shadow-emerald-500/20">
                   <ShoppingBag className="w-4 h-4" />
                 </div>
                 <div>
                   <h3 className="font-bold text-xs text-slate-900 dark:text-white uppercase tracking-wider">
-                    Basket Multiplier & Units Per Transaction (UPT)
+                    Basket Multiplier &amp; Units Per Transaction (UPT)
                   </h3>
                   <p className="text-[11px] text-slate-400">
-                    How many products customers buy per visit & cross-sell velocity.
+                    How many products customers buy per visit &amp; cross-sell velocity.
                   </p>
                 </div>
               </div>
@@ -697,7 +610,7 @@ export const DashboardPage: React.FC = () => {
             </div>
 
             <div className="grid grid-cols-3 gap-2 text-xs font-mono">
-              <div className="p-3 bg-slate-50 dark:bg-slate-800/60 rounded-2xl border">
+              <div className="p-3 bg-slate-50 dark:bg-slate-800/60 rounded-2xl border border-slate-200/70 dark:border-slate-700/70">
                 <span className="text-[10px] text-slate-400 font-sans block">Avg Basket Size (UPT)</span>
                 <div className="text-xl font-black text-emerald-600 mt-0.5">
                   {charts.basket_metrics.upt} <span className="text-xs font-bold text-slate-500">pcs/bill</span>
@@ -705,15 +618,17 @@ export const DashboardPage: React.FC = () => {
                 <span className="text-[9px] text-slate-400 font-sans">Target: &ge; 2.2 pcs</span>
               </div>
 
-              <div className="p-3 bg-slate-50 dark:bg-slate-800/60 rounded-2xl border">
+              <div className="p-3 bg-slate-50 dark:bg-slate-800/60 rounded-2xl border border-slate-200/70 dark:border-slate-700/70">
                 <span className="text-[10px] text-slate-400 font-sans block">Multi-Item Bills</span>
                 <div className="text-xl font-black text-pink-600 mt-0.5">
                   {charts.basket_metrics.multi_item_rate_percent}%
                 </div>
-                <span className="text-[9px] text-slate-400 font-sans">{charts.basket_metrics.multi_item_bills_count} of {charts.basket_metrics.total_bills_count} bills</span>
+                <span className="text-[9px] text-slate-400 font-sans">
+                  {charts.basket_metrics.multi_item_bills_count} of {charts.basket_metrics.total_bills_count} bills
+                </span>
               </div>
 
-              <div className="p-3 bg-slate-50 dark:bg-slate-800/60 rounded-2xl border">
+              <div className="p-3 bg-slate-50 dark:bg-slate-800/60 rounded-2xl border border-slate-200/70 dark:border-slate-700/70">
                 <span className="text-[10px] text-slate-400 font-sans block">Avg Basket Value</span>
                 <div className="text-xl font-black text-slate-800 dark:text-white mt-0.5">
                   {formatINR(charts.basket_metrics.avg_basket_value)}
@@ -732,7 +647,7 @@ export const DashboardPage: React.FC = () => {
         {/* PILLAR 2: Category Profit Margin Balancing (The 50/30 Rule) */}
         {charts?.category_50_30_rule && (
           <div className="bg-white dark:bg-slate-900 rounded-3xl border border-slate-200 dark:border-slate-800 p-5 shadow-xs space-y-3">
-            <div className="flex items-center justify-between border-b pb-2">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 dark:border-slate-800 pb-2">
               <div className="flex items-center space-x-2">
                 <div className="p-2 bg-gradient-to-tr from-purple-500 to-pink-600 rounded-xl text-white shadow-md shadow-purple-500/20">
                   <PieChart className="w-4 h-4" />
@@ -752,7 +667,7 @@ export const DashboardPage: React.FC = () => {
               </span>
             </div>
 
-            <div className="grid grid-cols-2 gap-3 text-xs">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
               {/* 50% High Margin Zone */}
               <div className="p-3 rounded-2xl bg-gradient-to-br from-pink-50/60 to-purple-50/60 dark:from-pink-950/20 dark:to-purple-950/20 border border-pink-200 dark:border-pink-900/40 space-y-1.5">
                 <div className="flex items-center justify-between">
@@ -760,12 +675,16 @@ export const DashboardPage: React.FC = () => {
                   <span className="text-[10px] font-mono font-bold text-pink-600">&ge; 45% Margin</span>
                 </div>
                 <div className="space-y-1 pt-1">
-                  {charts.category_50_30_rule.high_margin_50_zone.slice(0, 3).map((c: any, idx: number) => (
-                    <div key={idx} className="flex items-center justify-between text-[11px]">
-                      <span className="font-medium text-slate-700 dark:text-slate-200 truncate">{c.name}</span>
-                      <span className="font-mono font-bold text-emerald-600">{c.margin_percent}%</span>
-                    </div>
-                  ))}
+                  {charts.category_50_30_rule.high_margin_50_zone.length > 0 ? (
+                    charts.category_50_30_rule.high_margin_50_zone.slice(0, 3).map((c: any, idx: number) => (
+                      <div key={idx} className="flex items-center justify-between text-[11px]">
+                        <span className="font-medium text-slate-700 dark:text-slate-200 truncate">{c.name}</span>
+                        <span className="font-mono font-bold text-emerald-600">{c.margin_percent}%</span>
+                      </div>
+                    ))
+                  ) : (
+                    <div className="text-[11px] text-slate-400 italic">No categories at &ge;45% avg margin</div>
+                  )}
                 </div>
               </div>
 
@@ -776,19 +695,28 @@ export const DashboardPage: React.FC = () => {
                   <span className="text-[10px] font-mono font-bold text-slate-500">25-45% Margin</span>
                 </div>
                 <div className="space-y-1 pt-1">
-                  {charts.category_50_30_rule.core_volume_30_zone.slice(0, 3).map((c: any, idx: number) => (
-                    <div key={idx} className="flex items-center justify-between text-[11px]">
-                      <span className="font-medium text-slate-700 dark:text-slate-200 truncate">{c.name}</span>
-                      <span className="font-mono font-bold text-emerald-600">{c.margin_percent}%</span>
-                    </div>
-                  ))}
+                  {charts.category_50_30_rule.core_volume_30_zone.length > 0 ? (
+                    charts.category_50_30_rule.core_volume_30_zone.slice(0, 3).map((c: any, idx: number) => (
+                      <div key={idx} className="flex items-center justify-between text-[11px]">
+                        <span className="font-medium text-slate-700 dark:text-slate-200 truncate">{c.name}</span>
+                        <span className="font-mono font-bold text-emerald-600">{c.margin_percent}%</span>
+                      </div>
+                    ))
+                  ) : (
+                    <div className="text-[11px] text-slate-400 italic">No categories in 25–45% zone</div>
+                  )}
                 </div>
               </div>
             </div>
 
-            <div className="flex items-center justify-between pt-1 border-t text-[11px] font-mono">
-              <span className="text-slate-500">Blended Store Margin: <strong className="text-emerald-600 font-bold">{charts.category_50_30_rule.blended_store_margin_percent}%</strong></span>
-              <span className="text-slate-400">Retail Target: 45.0%</span>
+            <div className="flex items-center justify-between pt-1 border-t border-slate-100 dark:border-slate-800 text-[11px] font-mono">
+              <span className="text-slate-500">
+                Blended Realized Margin:{' '}
+                <strong className="text-emerald-600 font-bold">{charts.category_50_30_rule.blended_store_margin_percent}%</strong>
+              </span>
+              <span className="text-slate-400">
+                Retail Target: {charts.category_50_30_rule.optimal_target_margin_percent}%
+              </span>
             </div>
           </div>
         )}
