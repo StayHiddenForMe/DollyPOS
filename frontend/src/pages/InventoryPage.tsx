@@ -65,6 +65,7 @@ export const InventoryPage: React.FC = () => {
   const [categories, setCategories] = useState<Category[]>([]);
   const [search, setSearch] = useState('');
   const [selectedCategory, setSelectedCategory] = useState<number | undefined>();
+  const [selectedSubcategory, setSelectedSubcategory] = useState<number | undefined>();
   const [selectedColor, setSelectedColor] = useState<string>('');
   const [allColors, setAllColors] = useState<string[]>([]);
   const [lowStockOnly, setLowStockOnly] = useState(false);
@@ -110,10 +111,19 @@ export const InventoryPage: React.FC = () => {
 
   const [isExporting, setIsExporting] = useState(false);
 
+  const availableSubcategories = React.useMemo(() => {
+    if (!selectedCategory) return [];
+    const cat = categories.find((c) => c.id === selectedCategory);
+    return [...(cat?.subcategories || [])].sort((a, b) => a.name.localeCompare(b.name));
+  }, [categories, selectedCategory]);
+
   const handleExportStockExcel = async () => {
     setIsExporting(true);
     try {
-      const urlParam = selectedCategory ? `?category_id=${selectedCategory}` : '';
+      const params = new URLSearchParams();
+      if (selectedCategory) params.set('category_id', String(selectedCategory));
+      if (selectedSubcategory) params.set('subcategory_id', String(selectedSubcategory));
+      const urlParam = params.toString() ? `?${params.toString()}` : '';
       const res = await api.get(`/inventory/export-excel${urlParam}`, {
         responseType: 'blob',
         timeout: 120000
@@ -122,7 +132,9 @@ export const InventoryPage: React.FC = () => {
       const link = document.createElement('a');
       link.href = url;
       const catName = categories.find(c => c.id === selectedCategory)?.name || 'All_Stock';
-      link.setAttribute('download', `DollyToys_Stock_${catName}_${new Date().toISOString().slice(0,10)}.xlsx`);
+      const subName = availableSubcategories.find(s => s.id === selectedSubcategory)?.name;
+      const labelName = subName ? `${catName}_${subName}` : catName;
+      link.setAttribute('download', `DollyToys_Stock_${labelName}_${new Date().toISOString().slice(0,10)}.xlsx`);
       document.body.appendChild(link);
       link.click();
       link.remove();
@@ -164,7 +176,7 @@ export const InventoryPage: React.FC = () => {
 
   useEffect(() => {
     fetchProducts();
-  }, [page, pageSize, search, selectedCategory, selectedColor, lowStockOnly, sortBy, sortOrder]);
+  }, [page, pageSize, search, selectedCategory, selectedSubcategory, selectedColor, lowStockOnly, sortBy, sortOrder]);
 
   const fetchCategories = async () => {
     try {
@@ -212,6 +224,7 @@ export const InventoryPage: React.FC = () => {
       let url = `/inventory?page=${page}&page_size=${pageSize}`;
       if (search) url += `&search=${encodeURIComponent(search)}`;
       if (selectedCategory) url += `&category_id=${selectedCategory}`;
+      if (selectedSubcategory) url += `&subcategory_id=${selectedSubcategory}`;
       if (selectedColor) url += `&color=${encodeURIComponent(selectedColor)}`;
       if (lowStockOnly) url += `&low_stock_only=true`;
       if (sortBy) url += `&sort_by=${sortBy}&sort_order=${sortOrder}`;
@@ -499,12 +512,38 @@ export const InventoryPage: React.FC = () => {
         <div className="w-44">
           <select
             value={selectedCategory || ''}
-            onChange={(e) => { setSelectedCategory(e.target.value ? Number(e.target.value) : undefined); setPage(1); }}
+            onChange={(e) => {
+              setSelectedCategory(e.target.value ? Number(e.target.value) : undefined);
+              setSelectedSubcategory(undefined);
+              setPage(1);
+            }}
             className="w-full px-3 py-1.5 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl focus:outline-none"
           >
             <option value="">All Categories</option>
             {categories.map((c) => (
               <option key={c.id} value={c.id}>{c.name}</option>
+            ))}
+          </select>
+        </div>
+
+        {/* Subcategory Filter (Cascades from selected Category) */}
+        <div className="w-44">
+          <select
+            value={selectedSubcategory || ''}
+            onChange={(e) => { setSelectedSubcategory(e.target.value ? Number(e.target.value) : undefined); setPage(1); }}
+            disabled={!selectedCategory || availableSubcategories.length === 0}
+            title={!selectedCategory ? 'Select a Category first to filter by Subcategory' : 'Filter by Subcategory'}
+            className="w-full px-3 py-1.5 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl focus:outline-none disabled:opacity-50 disabled:cursor-not-allowed"
+          >
+            <option value="">
+              {!selectedCategory
+                ? 'All Subcategories'
+                : availableSubcategories.length === 0
+                  ? 'No Subcategories'
+                  : `All Subcategories (${availableSubcategories.length})`}
+            </option>
+            {availableSubcategories.map((sub) => (
+              <option key={sub.id} value={sub.id}>{sub.name}</option>
             ))}
           </select>
         </div>

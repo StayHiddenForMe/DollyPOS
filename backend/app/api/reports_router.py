@@ -1855,6 +1855,7 @@ def _aggregate_product_and_category_sales(db: Session, start_dt: Optional[dateti
     prod_stats: Dict[str, Dict[str, Any]] = {}
     cat_stats: Dict[int, Dict[str, Any]] = {}
     subcat_stats: Dict[tuple, Dict[str, Any]] = {}
+    season_stats: Dict[str, Dict[str, Any]] = {}
 
     def resolve_prod_and_cat(pid: Optional[int], barcode: Optional[str]):
         p = prod_by_id.get(pid) if pid else None
@@ -1864,7 +1865,8 @@ def _aggregate_product_and_category_sales(db: Session, start_dt: Optional[dateti
         cname = (p.category.name if p and p.category else "Unassigned / Custom")
         sid = (p.subcategory_id if p and p.subcategory_id else 0)
         sname = (p.subcategory.name if p and p.subcategory else "General")
-        return p, cid, cname, sid, sname
+        season_name = (p.season.strip() if p and p.season and p.season.strip() else "Unassigned")
+        return p, cid, cname, sid, sname, season_name
 
     def ensure_cat_sub(cid: int, cname: str, sid: int, sname: str):
         if cid not in cat_stats:
@@ -1904,7 +1906,25 @@ def _aggregate_product_and_category_sales(db: Session, start_dt: Optional[dateti
             }
         return cat_stats[cid], subcat_stats[key]
 
-    def ensure_product_row(p: Optional[Product], pid: Optional[int], item_name: str, barcode: Optional[str], size: Optional[str], color: Optional[str], cid: int, cname: str, sid: int, sname: str):
+    def ensure_season(season_name: str):
+        if season_name not in season_stats:
+            season_stats[season_name] = {
+                "season": season_name,
+                "bill_ids": set(),
+                "product_keys": set(),
+                "qty_sold": 0,
+                "returned_qty": 0,
+                "gross_sales": 0.0,
+                "discount_amount": 0.0,
+                "returns_amount": 0.0,
+                "tax_amount": 0.0,
+                "returned_tax": 0.0,
+                "cogs": 0.0,
+                "returned_cogs": 0.0,
+            }
+        return season_stats[season_name]
+
+    def ensure_product_row(p: Optional[Product], pid: Optional[int], item_name: str, barcode: Optional[str], size: Optional[str], color: Optional[str], cid: int, cname: str, sid: int, sname: str, season_name: str = "Unassigned"):
         pkey = f"id:{p.id}" if p else (f"id:{pid}" if pid else f"raw:{(item_name or '').strip().lower()}|{(barcode or '').strip()}|{(size or '').strip()}|{(color or '').strip()}")
         if pkey not in prod_stats:
             prod_stats[pkey] = {
@@ -1918,6 +1938,7 @@ def _aggregate_product_and_category_sales(db: Session, start_dt: Optional[dateti
                 "category_name": cname,
                 "subcategory_id": sid,
                 "subcategory_name": sname,
+                "season": season_name,
                 "bill_ids": set(),
                 "qty_sold": 0,
                 "returned_qty": 0,
@@ -1938,9 +1959,10 @@ def _aggregate_product_and_category_sales(db: Session, start_dt: Optional[dateti
         inv_pre_tax_sum = sum(float(x.total_price or 0.0) for x in inv.items)
         for itm in inv.items:
             qty = int(itm.quantity or 0)
-            p, cid, cname, sid, sname = resolve_prod_and_cat(itm.product_id, itm.barcode)
-            pkey, p_row = ensure_product_row(p, itm.product_id, itm.item_name, itm.barcode, itm.size, itm.color, cid, cname, sid, sname)
+            p, cid, cname, sid, sname, season_name = resolve_prod_and_cat(itm.product_id, itm.barcode)
+            pkey, p_row = ensure_product_row(p, itm.product_id, itm.item_name, itm.barcode, itm.size, itm.color, cid, cname, sid, sname, season_name)
             c_row, s_row = ensure_cat_sub(cid, cname, sid, sname)
+            se_row = ensure_season(season_name)
 
             line_pre_tax = float(itm.total_price or 0.0)
             item_disc_share = (bill_disc * (line_pre_tax / inv_pre_tax_sum)) if (bill_disc > 0 and inv_pre_tax_sum > 0) else 0.0
@@ -1954,7 +1976,7 @@ def _aggregate_product_and_category_sales(db: Session, start_dt: Optional[dateti
                 unit_cost = 0.0
             line_cogs = unit_cost * qty
 
-            for bucket in (p_row, c_row, s_row):
+            for bucket in (p_row, c_row, s_row, se_row):
                 bucket["bill_ids"].add(inv.id)
                 bucket["qty_sold"] += qty
                 bucket["gross_sales"] += line_pre_tax
@@ -1963,13 +1985,15 @@ def _aggregate_product_and_category_sales(db: Session, start_dt: Optional[dateti
                 bucket["cogs"] += line_cogs
             c_row["product_keys"].add(pkey)
             s_row["product_keys"].add(pkey)
+            se_row["product_keys"].add(pkey)
 
     for ret in returns:
         for ritm in ret.items:
             qty = int(ritm.quantity or 0)
-            p, cid, cname, sid, sname = resolve_prod_and_cat(ritm.product_id, ritm.barcode)
-            pkey, p_row = ensure_product_row(p, ritm.product_id, ritm.item_name, ritm.barcode, p.size if p else None, p.color if p else None, cid, cname, sid, sname)
+            p, cid, cname, sid, sname, season_name = resolve_prod_and_cat(ritm.product_id, ritm.barcode)
+            pkey, p_row = ensure_product_row(p, ritm.product_id, ritm.item_name, ritm.barcode, p.size if p else None, p.color if p else None, cid, cname, sid, sname, season_name)
             c_row, s_row = ensure_cat_sub(cid, cname, sid, sname)
+            se_row = ensure_season(season_name)
 
             r_amt = float(ritm.refund_price or 0.0) * qty
             r_tax = float(ritm.tax_amount or 0.0)
@@ -1982,13 +2006,14 @@ def _aggregate_product_and_category_sales(db: Session, start_dt: Optional[dateti
                     u_cost = float(p.average_landed_cost or ((p.purchase_price or 0.0) + (getattr(p, "transportation_cost", 0.0) or 0.0)))
                     r_cogs = u_cost * qty
 
-            for bucket in (p_row, c_row, s_row):
+            for bucket in (p_row, c_row, s_row, se_row):
                 bucket["returned_qty"] += qty
                 bucket["returns_amount"] += r_amt
                 bucket["returned_tax"] += r_tax
                 bucket["returned_cogs"] += r_cogs
             c_row["product_keys"].add(pkey)
             s_row["product_keys"].add(pkey)
+            se_row["product_keys"].add(pkey)
 
     products_list = []
     for row in prod_stats.values():
@@ -2009,6 +2034,7 @@ def _aggregate_product_and_category_sales(db: Session, start_dt: Optional[dateti
             "category_name": row["category_name"],
             "subcategory_id": row["subcategory_id"],
             "subcategory_name": row["subcategory_name"],
+            "season": row.get("season", "Unassigned"),
             "bill_count": len(row["bill_ids"]),
             "qty_sold": row["qty_sold"],
             "returned_qty": row["returned_qty"],
@@ -2064,10 +2090,38 @@ def _aggregate_product_and_category_sales(db: Session, start_dt: Optional[dateti
     categories_list = finalize_group_rows(cat_stats.values())
     subcategories_list = finalize_group_rows(subcat_stats.values())
 
+    seasons_list = []
+    for row in season_stats.values():
+        net_qty = max(0, row["qty_sold"] - row["returned_qty"])
+        net_sales = round(max(0.0, row["gross_sales"] - row["discount_amount"] - row["returns_amount"]), 2)
+        net_cogs = round(max(0.0, row["cogs"] - row["returned_cogs"]), 2)
+        net_tax = round(max(0.0, row["tax_amount"] - row["returned_tax"]), 2)
+        profit = round(net_sales - net_cogs, 2)
+        margin_pct = round((profit / net_sales) * 100.0, 2) if net_sales > 0 else 0.0
+        share_pct = round((net_sales / total_store_net_sales) * 100.0, 2) if total_store_net_sales > 0 else 0.0
+        seasons_list.append({
+            "season": row["season"],
+            "sku_count": len(row["product_keys"]),
+            "bill_count": len(row["bill_ids"]),
+            "qty_sold": row["qty_sold"],
+            "returned_qty": row["returned_qty"],
+            "net_qty": net_qty,
+            "gross_sales": round(row["gross_sales"], 2),
+            "returns_amount": round(row["returns_amount"], 2),
+            "tax_amount": net_tax,
+            "net_sales": net_sales,
+            "cogs": net_cogs,
+            "gross_profit": profit,
+            "margin_percent": margin_pct,
+            "sales_share_pct": share_pct,
+        })
+    seasons_list.sort(key=lambda x: (x["net_sales"], x["net_qty"]), reverse=True)
+
     return {
         "products": products_list,
         "categories": categories_list,
         "subcategories": subcategories_list,
+        "seasons": seasons_list,
     }
 
 
@@ -2105,6 +2159,7 @@ def get_product_sales_report(
     end_date: Optional[str] = Query(None),
     q: Optional[str] = Query(None),
     category_id: Optional[int] = Query(None),
+    season: Optional[str] = Query(None),
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
@@ -2115,6 +2170,10 @@ def get_product_sales_report(
     real_cat_id = None if (category_id is None or hasattr(category_id, "default")) else category_id
     if real_cat_id is not None:
         items = [it for it in items if it["category_id"] == real_cat_id]
+
+    raw_season = "" if (season is None or hasattr(season, "default")) else str(season).strip()
+    if raw_season:
+        items = [it for it in items if (it.get("season") or "Unassigned").lower() == raw_season.lower()]
 
     raw_q = "" if (q is None or hasattr(q, "default")) else str(q)
     clean_q = raw_q.strip().lower()
@@ -2127,7 +2186,15 @@ def get_product_sales_report(
             or clean_q in (it["color"] or "").lower()
             or clean_q in (it["category_name"] or "").lower()
             or clean_q in (it["subcategory_name"] or "").lower()
+            or clean_q in (it.get("season") or "").lower()
         ]
+
+    # Collect all distinct active product seasons so dropdown always lists every real season/event tag
+    db_season_rows = db.query(Product.season).filter(Product.is_active == True, Product.season != None).distinct().all()
+    season_set = {r[0].strip() for r in db_season_rows if r[0] and r[0].strip()}
+    for se in agg["seasons"]:
+        season_set.add(se["season"])
+    available_seasons = sorted([x for x in season_set if x != "Unassigned"]) + (["Unassigned"] if "Unassigned" in season_set else [])
 
     total_qty = sum(i["qty_sold"] for i in items)
     total_ret = sum(i["returned_qty"] for i in items)
@@ -2155,6 +2222,8 @@ def get_product_sales_report(
             "margin_percent": margin_pct,
         },
         "items": items,
+        "seasons": agg["seasons"],
+        "available_seasons": available_seasons,
     }
 
 
@@ -2165,13 +2234,15 @@ def export_product_sales_excel(
     end_date: Optional[str] = Query(None),
     q: Optional[str] = Query(None),
     category_id: Optional[int] = Query(None),
+    season: Optional[str] = Query(None),
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
-    data = get_product_sales_report(period=period, start_date=start_date, end_date=end_date, q=q, category_id=category_id, current_user=current_user, db=db)
+    data = get_product_sales_report(period=period, start_date=start_date, end_date=end_date, q=q, category_id=category_id, season=season, current_user=current_user, db=db)
     items = data["items"]
     s = data["summary"]
     raw_q = "" if (q is None or hasattr(q, "default")) else str(q).strip()
+    raw_season = "" if (season is None or hasattr(season, "default")) else str(season).strip()
 
     import openpyxl
     wb = openpyxl.Workbook()
@@ -2179,12 +2250,13 @@ def export_product_sales_excel(
     ws.title = "Product Sales"
 
     ws.append(["DOLLY TOYS & KIDS WEAR - ITEM-WISE PRODUCT SALES REPORT"])
-    ws.append(["Period:", data["date_label"], "Filter:", raw_q or "All Products"])
+    filter_desc = " | ".join([x for x in [f"Season: {raw_season}" if raw_season else "", raw_q] if x]) or "All Products"
+    ws.append(["Period:", data["date_label"], "Filter:", filter_desc])
     ws.append(["Generated At:", get_ist_now().strftime("%d-%m-%Y %I:%M %p")])
     ws.append([])
 
     headers = [
-        "Product Name", "Size", "Color", "Barcode", "Category", "Subcategory",
+        "Product Name", "Size", "Color", "Barcode", "Category", "Subcategory", "Season / Event",
         "Bills", "Qty Sold", "Returned Qty", "Net Qty", "Avg Rate (Rs.)",
         "Gross Sales (Rs.)", "Returns (Rs.)", "Tax GST (Rs.)", "Net Sales (Rs.)",
         "COGS (Rs.)", "Gross Profit (Rs.)", "Margin %", "Stock Left"
@@ -2195,14 +2267,14 @@ def export_product_sales_excel(
     for it in items:
         ws.append([
             it["product_name"], it["size"] or "-", it["color"] or "-", it["barcode"],
-            it["category_name"], it["subcategory_name"],
+            it["category_name"], it["subcategory_name"], it.get("season", "Unassigned"),
             it["bill_count"], it["qty_sold"], it["returned_qty"], it["net_qty"], it["avg_rate"],
             it["gross_sales"], it["returns_amount"], it["tax_amount"], it["net_sales"],
             it["cogs"], it["gross_profit"], f"{it['margin_percent']}%", it["current_stock"]
         ])
 
     ws.append([
-        f"TOTAL ({s['product_count']} Products)", "", "", "", "", "",
+        f"TOTAL ({s['product_count']} Products)", "", "", "", "", "", "",
         "-", s["qty_sold"], s["returned_qty"], s["net_qty"], "-",
         s["gross_sales"], round(sum(i["returns_amount"] for i in items), 2),
         round(sum(i["tax_amount"] for i in items), 2), s["net_sales"],
@@ -2234,6 +2306,7 @@ def export_category_sales_excel(
     agg = _aggregate_product_and_category_sales(db, start_dt, end_dt)
     cats = agg["categories"]
     subcats = agg["subcategories"]
+    seasons_rows = agg["seasons"]
     date_label = f"{convert_utc_to_ist(start_dt).strftime('%d-%m-%Y')} to {convert_utc_to_ist(end_dt).strftime('%d-%m-%Y')}" if (start_dt and end_dt) else "All-Time"
 
     import openpyxl
@@ -2294,6 +2367,35 @@ def export_category_sales_excel(
         tot_cogs, tot_profit, f"{tot_margin}%", "100%" if tot_net_sales > 0 else "0%"
     ])
     _apply_excel_table_styling(ws2, h2, ws2.max_row)
+
+    ws3 = wb.create_sheet("Season & Event Sales")
+    ws3.append(["DOLLY TOYS & KIDS WEAR - SEASON & EVENT SALES SUMMARY"])
+    ws3.append(["Period:", date_label, "Generated At:", get_ist_now().strftime("%d-%m-%Y %I:%M %p")])
+    ws3.append([])
+    ws3.append([
+        "Season / Event", "Unique SKUs Sold", "Bills", "Qty Sold", "Returned Qty", "Net Qty",
+        "Gross Sales (Rs.)", "Returns (Rs.)", "GST Tax (Rs.)", "Net Sales (Rs.)",
+        "COGS (Rs.)", "Gross Profit (Rs.)", "Margin %", "Sales Share %"
+    ])
+    h3 = ws3.max_row
+    for se in seasons_rows:
+        ws3.append([
+            se["season"], se["sku_count"], se["bill_count"], se["qty_sold"], se["returned_qty"], se["net_qty"],
+            se["gross_sales"], se["returns_amount"], se["tax_amount"], se["net_sales"],
+            se["cogs"], se["gross_profit"], f"{se['margin_percent']}%", f"{se['sales_share_pct']}%"
+        ])
+    se_net_sales = round(sum(se["net_sales"] for se in seasons_rows), 2)
+    se_cogs = round(sum(se["cogs"] for se in seasons_rows), 2)
+    se_profit = round(sum(se["gross_profit"] for se in seasons_rows), 2)
+    se_margin = round((se_profit / se_net_sales) * 100.0, 2) if se_net_sales > 0 else 0.0
+    ws3.append([
+        f"TOTAL ({len(seasons_rows)} Seasons/Events)", sum(se["sku_count"] for se in seasons_rows), "-",
+        sum(se["qty_sold"] for se in seasons_rows), sum(se["returned_qty"] for se in seasons_rows), sum(se["net_qty"] for se in seasons_rows),
+        round(sum(se["gross_sales"] for se in seasons_rows), 2), round(sum(se["returns_amount"] for se in seasons_rows), 2),
+        round(sum(se["tax_amount"] for se in seasons_rows), 2), se_net_sales,
+        se_cogs, se_profit, f"{se_margin}%", "100%" if se_net_sales > 0 else "0%"
+    ])
+    _apply_excel_table_styling(ws3, h3, ws3.max_row)
 
     output = io.BytesIO()
     wb.save(output)

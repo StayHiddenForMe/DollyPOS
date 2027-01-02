@@ -561,6 +561,7 @@ def list_products(
     page_size: int = 50,
     search: Optional[str] = None,
     category_id: Optional[int] = None,
+    subcategory_id: Optional[int] = None,
     size: Optional[str] = None,
     color: Optional[str] = None,
     low_stock_only: bool = False,
@@ -607,6 +608,8 @@ def list_products(
 
     if category_id:
         filters.append(Product.category_id == category_id)
+    if subcategory_id:
+        filters.append(Product.subcategory_id == subcategory_id)
     if size:
         filters.append(Product.size.ilike(f"%{size}%"))
     if color:
@@ -1424,11 +1427,12 @@ def get_dead_stock(days: int = 60, current_user: User = Depends(get_current_user
 @router.get("/export-excel")
 def export_inventory_excel(
     category_id: Optional[int] = None,
+    subcategory_id: Optional[int] = None,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
     """
-    Exports full active stock or filtered category stock to Excel (.xlsx)
+    Exports full active stock or filtered category/subcategory stock to Excel (.xlsx)
     with all product attributes for easy bulk edits and re-importing.
     """
     query = db.query(Product).options(
@@ -1438,6 +1442,8 @@ def export_inventory_excel(
 
     if category_id:
         query = query.filter(Product.category_id == category_id)
+    if subcategory_id:
+        query = query.filter(Product.subcategory_id == subcategory_id)
 
     products = query.order_by(Product.name).all()
 
@@ -1482,7 +1488,9 @@ def export_inventory_excel(
             pass
     output.seek(0)
 
-    filename = f"DollyToys_Stock_{'Category_' + str(category_id) if category_id else 'All_Inventory'}.xlsx"
+    cat_part = f"Category_{category_id}" if category_id else "All_Inventory"
+    sub_part = f"_Sub_{subcategory_id}" if subcategory_id else ""
+    filename = f"DollyToys_Stock_{cat_part}{sub_part}.xlsx"
     return Response(
         content=output.getvalue(),
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
