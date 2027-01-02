@@ -101,17 +101,40 @@ def check_barcodes_batch(
 def fast_search_products(
     q: str = Query("", description="Barcode, SKU, Shortcode, Name, Size, or Color"),
     limit: int = 30,
+    prefer_size: Optional[str] = Query(None, description="Prioritize matching size at top before limit"),
+    prefer_price: Optional[float] = Query(None, description="Prioritize matching selling price at top before limit"),
     db: Session = Depends(get_db)
 ):
     clean_q = q.strip()
+    p_size = (prefer_size.strip() if (prefer_size and not hasattr(prefer_size, "default")) else "")
+    p_price = None if (prefer_price is None or hasattr(prefer_price, "default")) else float(prefer_price)
+
+    order_clauses = []
+    if p_size:
+        sz_low = p_size.lower()
+        size_rank = case(
+            (func.lower(func.trim(func.coalesce(Product.size, ""))) == sz_low, 0),
+            (func.lower(func.coalesce(Product.size, "")).like(f"{sz_low}%"), 1),
+            (func.lower(func.coalesce(Product.size, "")).like(f"%{sz_low}%"), 2),
+            else_=3
+        )
+        order_clauses.append(size_rank.asc())
+    if p_price is not None:
+        price_rank = case(
+            (func.abs(func.coalesce(Product.selling_price, 0.0) - p_price) < 0.01, 0),
+            else_=1
+        )
+        order_clauses.append(price_rank.asc())
+    order_clauses.append(Product.id.desc())
+
     if not clean_q:
-        # Return newest products added to inventory first
+        # Return newest products (prioritizing prefer_size / prefer_price if provided)
         latest_products = db.query(Product).options(
             joinedload(Product.category),
             joinedload(Product.subcategory)
         ).filter(
             Product.is_active == True
-        ).order_by(Product.id.desc()).limit(limit).all()
+        ).order_by(*order_clauses).limit(limit).all()
 
         results = []
         for p in latest_products:
@@ -196,8 +219,8 @@ def fast_search_products(
     if exclude_ids:
         query = query.filter(Product.id.notin_(exclude_ids))
 
-    # Fast indexed order_by Product.id.desc() allows Postgres to terminate scan at limit instantly
-    more_products = query.order_by(Product.id.desc()).limit(remaining_limit).all()
+    # Prioritize exact size / price hints before limit so matching variants are never missed
+    more_products = query.order_by(*order_clauses).limit(remaining_limit).all()
 
     all_found = exact_matches + more_products
     results = []

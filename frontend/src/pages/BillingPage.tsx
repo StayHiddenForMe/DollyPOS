@@ -564,6 +564,9 @@ export const BillingPage: React.FC = () => {
 
                 {/* Grand Total Display */}
                 <div className="bg-gradient-to-br from-slate-900 to-slate-800 text-white p-4 rounded-2xl shadow-lg shadow-slate-900/10 text-center">
+                  <div className="text-[11px] font-mono font-semibold text-slate-300 mb-1">
+                    Items: <strong className="text-white">{items.length}</strong> &nbsp;•&nbsp; Total Qty: <strong className="text-white">{items.reduce((s, it) => s + Number(it.quantity || 0), 0)} pcs</strong>
+                  </div>
                   <div className="flex items-center justify-center space-x-1.5">
                     <span className="text-[11px] uppercase tracking-wider font-bold text-pink-400">
                       Total Payable ({selectedTenderMode === 'UPI' ? 'UPI / Online' : selectedTenderMode === 'CASH' ? 'Cash' : selectedTenderMode})
